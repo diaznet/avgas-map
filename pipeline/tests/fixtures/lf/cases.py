@@ -1,11 +1,9 @@
 """France VAC test fixtures.
 
-Each case is a small piece of VAC-converted markdown around the "10 - AVT" item,
-modelled on the real examples documented in the spike
-(.kiro/specs/avgas-map/vac-avt-findings.md), plus the expected classification.
+Each case pairs synthetic VAC markdown around "10 - AVT" with an expected
+classification. See AGENTS.md, Chart extraction, for the layout pitfalls.
 
-These stand in for the spike's cached out/avt/*.md (deleted). They exercise the
-documented edge cases: specific grades, generic, UL91, 100/130, positional NIL,
+Cases exercise specific grades, generic AVGAS, UL91, 100/130, positional NIL,
 fuel-but-no-AVGAS, MIL/CIV, table-layout fallback, value-after-lubricants, and
 unparseable military charts.
 """

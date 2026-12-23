@@ -9,6 +9,7 @@ webdavclient3==3.14.6
 
 # HTTP fetching (OpenAIP exports, retries)
 requests==2.32.3
+truststore==0.10.5; sys_platform == "darwin"
 
 # Optional local .env loading (never used in CI)
 python-dotenv==1.0.1

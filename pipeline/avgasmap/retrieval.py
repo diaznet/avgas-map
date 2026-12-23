@@ -1,7 +1,7 @@
 """Shared chart retrieval from the autorouter WebDAV.
 
-This is the single, fixed source of chart documents for every country (per
-CONTEXT.md / R5.1); country parsers never fetch. Retrieval lays out one PDF per
+This is the shared source of chart documents (ADR-0004); country parsers
+never fetch. Retrieval lays out one PDF per
 aerodrome as `<dest_dir>/<ICAO>.pdf`, which is exactly what a parser's
 `chart_paths()` expects.
 
@@ -21,9 +21,11 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Protocol
 from urllib.parse import quote
 
+from avgasmap.interface import CountryParser
 from avgasmap.logconfig import get_logger
 
 log = get_logger(__name__)
@@ -36,11 +38,34 @@ DEFAULT_RETRIES = 3
 DEFAULT_BACKOFF = 1.5  # seconds, exponential base
 
 
-class WebDavClient(Protocol):
-    """Minimal WebDAV surface used by retrieval (subset of webdavclient3)."""
-
+class ChartListing(Protocol):
     def list(self, remote_path: str) -> list[str]: ...
+
+
+class WebDavClient(ChartListing, Protocol):
     def download_to_bytes(self, remote_path: str) -> bytes: ...
+
+
+@dataclass
+class CopiedCharts:
+    """Read a copied autorouter tree in place without credentials or a mount."""
+
+    root: Path
+
+    def list(self, remote_path: str) -> list[str]:
+        return [p.name + ("/" if p.is_dir() else "") for p in (self.root / remote_path).iterdir()
+                if not p.is_symlink()]
+
+    def select(self, parser: CountryParser) -> tuple[dict[str, str], list[str]]:
+        paths = {}
+        missing = []
+        for icao, folder in list_aerodromes(self, parser).items():
+            chart = find_chart(self, parser, icao, folder)
+            if chart:
+                paths[icao] = str(self.root / chart)
+            else:
+                missing.append(icao)
+        return paths, missing
 
 
 class MissingCredentialsError(RuntimeError):
@@ -81,7 +106,12 @@ class Webdav3Client:
         )
 
     def list(self, remote_path: str) -> list[str]:
-        return self._client.list(remote_path)
+        from webdav3.exceptions import RemoteResourceNotFound
+
+        try:
+            return self._client.list(remote_path)
+        except RemoteResourceNotFound as exc:
+            raise FileNotFoundError(remote_path) from exc
 
     def download_to_bytes(self, remote_path: str) -> bytes:
         # NOTE: we do NOT use webdavclient3's download_from here. In 3.14.6 it
@@ -107,36 +137,31 @@ class RetrievalResult:
     local_path: str | None = None
 
 
-# France WebDAV layout (spike): France/<ICAO> - <name>/VFR/AD 2 <ICAO> VAC.pdf
-_ICAO_FOLDER_RE = re.compile(r"^(LF[A-Z]{2})\b")
-_VAC_RE = re.compile(r"\bVAC\b", re.IGNORECASE)
+def list_aerodromes(client: ChartListing, parser: CountryParser) -> dict[str, str]:
+    folders = {}
+    for entry in sorted(client.list(parser.source.directory)):
+        match = re.match(r"^([A-Z]{4})\b", entry)
+        if not entry.endswith("/") or not match or not re.fullmatch(parser.icao_pattern, match[1]):
+            continue
+        icao = match[1]
+        if icao in folders:
+            raise ValueError(f"Ambiguous WebDAV directories for {icao}")
+        folders[icao] = entry.rstrip("/")
+    return folders
 
 
-def _icao_from_folder(folder: str) -> str | None:
-    m = _ICAO_FOLDER_RE.match(folder.rstrip("/"))
-    return m.group(1) if m else None
-
-
-def list_france_aerodromes(client: WebDavClient, france_dir: str = "France") -> list[str]:
-    """Return LF** aerodrome folder names under the France dir (sorted)."""
-    entries = client.list(france_dir)
-    folders = [e.rstrip("/") for e in entries if e.endswith("/") and not e.startswith(".")]
-    return sorted(f for f in folders if _ICAO_FOLDER_RE.match(f))
-
-
-def find_vac_pdf(client: WebDavClient, folder: str, france_dir: str = "France") -> str | None:
-    """Return the remote path of the VAC PDF in an aerodrome's VFR/ folder, or None."""
-    vfr = f"{france_dir}/{folder}/VFR"
+def find_chart(client: ChartListing, parser: CountryParser, icao: str, folder: str) -> str | None:
+    source = parser.source
+    directory = f"{source.directory}/{folder}/{source.subdirectory}"
     try:
-        files = client.list(vfr)
-    except Exception:
+        files = client.list(directory)
+    except FileNotFoundError:
         return None
-    pdfs = [f for f in files if f.lower().endswith(".pdf")]
-    if not pdfs:
-        return None
-    vac = [f for f in pdfs if _VAC_RE.search(f)]
-    chosen = (vac or sorted(pdfs))[0]
-    return f"{vfr}/{chosen}"
+    pattern = re.compile(source.filename.format(icao=icao), re.IGNORECASE)
+    matches = [name for name in files if pattern.fullmatch(name)]
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous chart selection for {icao}")
+    return f"{directory}/{matches[0]}" if matches else None
 
 
 def _download_with_retry(
@@ -164,17 +189,17 @@ def _download_with_retry(
     raise last_exc  # type: ignore[misc]
 
 
-def retrieve_france(
+def retrieve(
+    parser: CountryParser,
     dest_dir: str,
     client: WebDavClient | None = None,
     *,
     workers: int = DEFAULT_WORKERS,
     retries: int = DEFAULT_RETRIES,
     backoff: float = DEFAULT_BACKOFF,
-    france_dir: str = "France",
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[RetrievalResult]:
-    """Fetch all French VAC PDFs into dest_dir as <ICAO>.pdf.
+    """Fetch the provider's selected PDFs into dest_dir as <ICAO>.pdf.
 
     If `client` is None, a real Webdav3Client is built from env-var credentials.
     Bounded concurrency + retry/backoff keep it polite. Returns per-aerodrome
@@ -184,24 +209,21 @@ def retrieve_france(
 
     if client is None:
         user, pw = _require_credentials()
-        log.info("Connecting to autorouter WebDAV as %s", user)
+        log.info("Connecting to autorouter WebDAV")
         client = Webdav3Client(user, pw)
 
-    log.info("Listing French aerodromes under %s/%s ...", WEBDAV_ROOT, france_dir)
-    folders = list_france_aerodromes(client, france_dir)
+    log.info("Listing aerodromes under %s/%s ...", WEBDAV_ROOT, parser.source.directory)
+    folders = list_aerodromes(client, parser)
     total = len(folders)
-    log.info("Found %d LF** aerodrome folders; fetching VAC PDFs with %d workers",
-             total, workers)
+    log.info("Found %d %s aerodrome folders; fetching PDFs with %d workers",
+             total, parser.code, workers)
 
-    def work(folder: str) -> RetrievalResult:
-        icao = _icao_from_folder(folder)
-        if icao is None:
-            return RetrievalResult(folder, "error: no ICAO in folder name")
-        remote = find_vac_pdf(client, folder, france_dir)
-        if not remote:
-            return RetrievalResult(icao, "no-pdf")
+    def work(icao: str) -> RetrievalResult:
         dest = os.path.join(dest_dir, f"{icao}.pdf")
         try:
+            remote = find_chart(client, parser, icao, folders[icao])
+            if not remote:
+                return RetrievalResult(icao, "no-pdf")
             _download_with_retry(client, remote, dest, retries, backoff, sleep)
             return RetrievalResult(icao, "downloaded", dest)
         except Exception as exc:  # noqa: BLE001

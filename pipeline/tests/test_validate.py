@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from avgasmap.validate import DEFAULT_FLOOR, check
+from avgasmap.validate import DEFAULT_FLOOR, check, check_providers
 
 
 def test_healthy_dataset_passes():
@@ -55,3 +55,13 @@ def test_growth_always_passes():
 
 def test_default_floor_value():
     assert DEFAULT_FLOOR == 200
+
+
+def test_relative_drop_applies_per_provider_even_with_total_growth():
+    previous = {"lf": 290, "eb": 10}
+    counts = {"lf": 310, "eb": 7}
+    result = check_providers(counts, previous, max_drop=0.20, override=False)
+    assert not result.ok and "EB" in result.reason
+    assert check_providers(counts, previous, max_drop=0.20, override=True).ok
+    counts["eb"] = 8
+    assert check_providers(counts, previous, max_drop=0.20, override=False).ok

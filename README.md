@@ -2,15 +2,15 @@
 
 <p align="center">
   <a href="https://github.com/diaznet/avgas-map/actions/workflows/pipeline.yml"><img alt="Pipeline" src="https://github.com/diaznet/avgas-map/actions/workflows/pipeline.yml/badge.svg" /></a>
-  <img alt="Coverage" src="https://img.shields.io/badge/coverage-France%20(LF)-blue" />
-  <img alt="Data source" src="https://img.shields.io/badge/data-SIA%20eAIP%20%2B%20OpenAIP-blue" />
+  <img alt="European coverage" src="https://img.shields.io/badge/coverage-Europe-blue" />
+  <img alt="Data source" src="https://img.shields.io/badge/data-VAC%20%2B%20AIP%20%2B%20OpenAIP-blue" />
   <img alt="Hosting" src="https://img.shields.io/badge/hosting-GitHub%20Pages-brightgreen" />
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" /></a>
 </p>
 
 A free, statically-hosted map of aerodromes offering **AVGAS**, for pilots
-planning fuel stops. Scope is the EASA area, using aerodrome charts available
-through the autorouter WebDAV. France is the first country implemented.
+planning fuel stops in Europe. Each marker shows chart-reported fuel grades
+and refuelling conditions, not live stock or pricing.
 
 <h3 align="center">
   🗺️ <a href="https://diaznet.github.io/avgas-map/">View the live map →</a>
@@ -30,9 +30,32 @@ through the autorouter WebDAV. France is the first country implemented.
 > reference for flight planning. Always consult the official AIP and current
 > NOTAMs. Data may be incomplete, stale, or wrong.
 
-Fuel data is derived from the official SIA VAC charts (France); aerodrome
+Fuel data is derived from national VAC and AIP publications; aerodrome
 coordinates come from [OpenAIP](https://www.openaip.net/). Base map ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
+
+## Supported countries
+
+The AIRAC pipeline checks all eight countries automatically. Coverage depends
+on the official charts available for each cycle. `--country` takes a lowercase
+ICAO prefix, not an ISO country code.
+
+| Country | `--country` | Source and scope |
+|---|---|---|
+| France | `lf` | SIA VAC charts |
+| Austria | `lo` | Austro Control AIP |
+| Belgium | `eb` | AIM Belgium AIP |
+| Germany | `ed` | DFS civil AIP, ED aerodromes only |
+| Italy | `li` | ENAV AIP |
+| Luxembourg | `el` | Belgium and Luxembourg AIP; no marker where fuel information is omitted |
+| Spain | `le` | ENAIRE AIP, mainland and Balearic Islands |
+| Switzerland | `ls` | Swiss AIP (skyguide) |
+
+Only fixed-wing aerodromes with chart-confirmed AVGAS and matching coordinates
+qualify. Jet A-1 is a popup detail, not a reason to place a marker. Missing
+markers do not mean fuel is unavailable. The Andorra and Monaco exports had no
+eligible fixed-wing sites; Andorra–La Seu (`LESU`) is in Spain.
+See [country coverage and source limitations](pipeline/README.md#country-coverage).
 
 ## How it works
 
@@ -48,7 +71,7 @@ coordinates come from [OpenAIP](https://www.openaip.net/). Base map ©
   aerodromes with fuel detail. Only aerodromes offering an AVGAS grade are
   shown; Jet A-1 is a secondary detail and never places a marker on its own.
 
-See [`.kiro/specs/avgas-map/`](.kiro/specs/avgas-map/) for the full spec,
+See [AGENTS.md](AGENTS.md) for contributor guidance and data safeguards,
 [`CONTEXT.md`](CONTEXT.md) for domain vocabulary, and
 [`docs/adr/`](docs/adr/) for key decisions.
 
@@ -76,16 +99,17 @@ look at the UI:
 python run_pipeline.py --dry-run --local --cycle 2609
 ```
 
-**Real France data** — fetches live VAC charts (needs autorouter credentials).
+**All supported countries** — fetches current VAC/AIP charts (needs autorouter credentials).
 Copy `pipeline/.env.example` to a `.env` at the repository root and fill in your
 `AUTOROUTER_USER` / `AUTOROUTER_PASS` (the `.env` is gitignored and never
-committed; OpenAIP needs no credentials), then:
+committed; OpenAIP needs no credentials). On an AIRAC effective date, run:
 
 ```bash
 python run_pipeline.py --local
 ```
 
-Either command writes `web/data/index.json` and `web/data/dataset-<cycle>.geojson`.
+On other days, pass `--cycle YYNN` for the chart edition in use. A successful
+local build writes `web/data/index.json` and `web/data/dataset-<cycle>.geojson`.
 
 ### 3. Serve the site
 
@@ -132,4 +156,4 @@ Bundled/consumed third-party components keep their own terms: the map uses
 [Leaflet](https://leafletjs.com/) (BSD-2-Clause, vendored under `web/vendor/`),
 aerodrome coordinates from [OpenAIP](https://www.openaip.net/) (attribution
 required), base map tiles © [OpenStreetMap](https://www.openstreetmap.org/copyright)
-contributors, and fuel data derived from the French SIA eAIP.
+contributors, and the national publications [listed above](#supported-countries).

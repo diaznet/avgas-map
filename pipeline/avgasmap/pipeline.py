@@ -17,8 +17,10 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 
 from avgasmap import airac, assemble, coordinates, providers, publish, report, validate
 from avgasmap.coordinates import Coordinate
@@ -42,6 +44,7 @@ class RunConfig:
     reparse_only: bool = False              # rebuild from cached charts, skip retrieval
     llm_review: bool = False                # advisory LLM extraction-QA pass (ADR-0003)
     llm_model: str = ""                     # override the pinned QA model
+    as_of: date | None = None               # optional local chart cutoff
 
 
 @dataclass
@@ -69,20 +72,11 @@ def _resolve_cycle(cfg: RunConfig, today: date | None = None) -> str | None:
 
 # --- Fixture source for --dry-run (offline) --------------------------------
 
-def _fixture_records() -> dict[str, dict]:
-    """Build lf (France) fuel records from the bundled test fixtures (offline)."""
-    from avgasmap.providers.lf import LfParser
-    from tests.fixtures.lf.cases import CASES
-
-    parser = LfParser()
-    return {icao: parser.parse_markdown(icao, c["markdown"]) for icao, c in CASES.items()}
-
-
-def _fixture_index(records: dict[str, dict]) -> dict[str, Coordinate]:
+def _fixture_index(records: dict[str, dict], offset: int) -> dict[str, Coordinate]:
     """Synthetic coordinates for every fixture ICAO (so 'available' ones join)."""
     idx: dict[str, Coordinate] = {}
     for i, icao in enumerate(sorted(records)):
-        idx[icao] = Coordinate(lon=2.0 + i * 0.1, lat=48.0 + i * 0.1, name=f"{icao} (fixture)")
+        idx[icao] = Coordinate(lon=2.0 + offset + i * 0.1, lat=48.0 + i * 0.1, name=f"{icao} (fixture)")
     return idx
 
 
@@ -90,7 +84,7 @@ def _fixture_index(records: dict[str, dict]) -> dict[str, Coordinate]:
 
 def _collect_records_live(
     code: str, workspace: str, keep_intermediates: bool = False,
-    reparse_only: bool = False,
+    reparse_only: bool = False, local_copy: bool = False,
 ) -> tuple[dict[str, dict], list[str], list[str]]:
     """Retrieve + parse one provider (by code). Returns (records, no_pdf, errors).
 
@@ -99,22 +93,27 @@ def _collect_records_live(
     committed or shipped).
 
     When `reparse_only` is set, retrieval is skipped and the charts already in
-    `<workspace>/pdf/<code>/` are re-parsed (no_pdf/errors are empty). Used to
-    re-apply a parser fix without re-downloading.
+    `<workspace>/pdf/<code>/` are re-parsed. Local previews can alternatively
+    read a copied WebDAV directory when no flat directory exists.
     """
     from avgasmap import retrieval
 
-    if code != "lf":
-        # Only the lf (France) provider is implemented; others plug in here.
-        return {}, [], []
-
+    parser = providers.get_parser(code)
     dest = os.path.join(workspace, "pdf", code)
     if reparse_only:
         # Skip retrieval; parse whatever charts are already in the workspace.
         no_pdf, fetch_errors = [], []
+        root = Path(workspace) / "webdav"
+        if local_copy and not os.path.isdir(dest) and (root / parser.source.directory).is_dir():
+            dest = str(root / parser.source.directory)
+            paths, no_pdf = retrieval.CopiedCharts(root).select(parser)
+        else:
+            paths = parser.chart_paths(dest)
         log.info("[%s] reparse-only: using charts already in %s", code, dest)
     else:
-        results = retrieval.retrieve_france(dest)
+        results = retrieval.retrieve(parser, dest)
+        # A reused workspace can still contain stale PDFs for a failed fetch.
+        paths = {r.icao: r.local_path for r in results if r.outcome == "downloaded" and r.local_path}
         no_pdf = [r.icao for r in results if r.outcome == "no-pdf"]
         fetch_errors = [f"{r.icao}: {r.outcome}" for r in results if r.outcome.startswith("error")]
 
@@ -124,8 +123,6 @@ def _collect_records_live(
         os.makedirs(md_dir, exist_ok=True)
         log.info("[%s] keeping intermediate markdown under %s", code, md_dir)
 
-    parser = providers.get_parser(code)
-    paths = parser.chart_paths(dest)
     if reparse_only and not paths:
         # Nothing to reparse — surface it clearly rather than emit an empty set
         # that would later trip the guard with a misleading reason.
@@ -143,7 +140,7 @@ def _run_llm_review(records_by_country: dict[str, dict[str, dict]],
     """Advisory LLM QA over all parsed records. Report-only; never raises.
 
     Writes `<workspace>/suggestions.json` and appends a grouped section to the
-    GitHub job summary. Failures here NEVER fail the run (ADR-0003, R4.10).
+    GitHub job summary. Failures here NEVER fail the run (ADR-0003).
     """
     from avgasmap import llm_review
 
@@ -180,7 +177,10 @@ def _fetch_index_live(code: str) -> dict[str, Coordinate]:
     parser = providers.get_parser(code)
     index: dict[str, Coordinate] = {}
     for iso in parser.openaip_iso:
-        index.update(coordinates.fetch_country_index(iso))
+        for icao, coord in coordinates.fetch_country_index(iso).items():
+            if icao in index and index[icao] != coord:
+                raise ValueError(f"Conflicting coordinates across exports for {icao}")
+            index[icao] = coord
     return index
 
 
@@ -190,16 +190,37 @@ def run(cfg: RunConfig, *, today: date | None = None,
         previous_count: int | None = None,
         gh: publish.GitHubReleases | None = None) -> RunOutcome:
     """Execute one pipeline run according to cfg."""
-    providers.ensure_loaded()
+    enabled = providers.ensure_loaded()
+
+    if cfg.as_of is not None:
+        if not (cfg.local and cfg.reparse_only and cfg.cycle) or cfg.dry_run:
+            return RunOutcome(status="failed", detail="--as-of requires --local --reparse-only --cycle")
+        if cfg.as_of > (today or date.today()) or airac.cycle_for_date(cfg.as_of) != cfg.cycle:
+            return RunOutcome(status="failed", detail="--as-of must be in the selected cycle and not in the future")
 
     cycle = _resolve_cycle(cfg, today)
     if cycle is None:
         return RunOutcome(status="skipped", detail="today is not an AIRAC effective date")
 
     eff = airac.effective_date(cycle).isoformat()
+    run_date = today or date.today()
+    cutoff = cfg.as_of.isoformat() if cfg.as_of else eff
+    if not cfg.reparse_only and not cfg.dry_run and cycle == airac.current_cycle(run_date):
+        cutoff = run_date.isoformat()
     # Provider codes = lowercased ICAO prefixes (e.g. "lf").
-    codes = cfg.countries or (["lf"] if cfg.dry_run else list(providers.enabled_parsers()))
+    codes = list(dict.fromkeys(cfg.countries or enabled))
     mode = "dry-run" if cfg.dry_run else ("local" if cfg.local else "publish")
+    if mode == "publish" and (cfg.reparse_only or eff > run_date.isoformat()):
+        return RunOutcome(status="failed", cycle=cycle,
+                          detail="Publication requires fresh charts and an effective AIRAC cycle.")
+    if mode == "publish" and set(codes) != set(enabled):
+        return RunOutcome(status="failed", cycle=cycle,
+                          detail="Only the complete enabled provider set may publish. Use --local.")
+    for code in codes:
+        try:
+            providers.get_parser(code)
+        except KeyError:
+            return RunOutcome(status="failed", cycle=cycle, detail=f"Unknown provider: {code}")
     log.info("Run start: cycle=%s (effective %s), mode=%s, providers=%s",
              cycle, eff, mode, codes)
 
@@ -227,19 +248,29 @@ def run(cfg: RunConfig, *, today: date | None = None,
     indexes_by_country: dict[str, dict[str, Coordinate]] = {}
     no_pdf: list[str] = []
     fetch_errors: list[str] = []
+    stats: dict[str, dict[str, int]] = {}
 
     for code in codes:
         if cfg.dry_run:
-            recs = _fixture_records() if code == "lf" else {}
+            from tests.fixtures import CHARTS
+            if code not in CHARTS:
+                return RunOutcome(status="failed", cycle=cycle, detail=f"No fixtures for {code}")
+            parser = providers.get_parser(code)
+            recs = {icao: parser.parse_text(icao, text) for icao, text in CHARTS[code].items()}
+            npdf, ferr = [], []
             records_by_country[code] = recs
-            indexes_by_country[code] = _fixture_index(recs)
+            indexes_by_country[code] = _fixture_index(recs, len(indexes_by_country))
             log.info("[%s] dry-run: %d fixture records", code, len(recs))
         else:
             log.info("[%s] retrieving + parsing charts ...", code)
             recs, npdf, ferr = _collect_records_live(
                 code, workspace, keep_intermediates=cfg.keep_intermediates,
-                reparse_only=cfg.reparse_only,
+                reparse_only=cfg.reparse_only, local_copy=cfg.local,
             )
+            for icao in list(recs):
+                if recs[icao].get("effective_from", "") > cutoff:
+                    ferr.append(f"{icao}: chart not yet effective on {cutoff}")
+                    del recs[icao]
             log.info("[%s] parsed %d aerodromes (%d no-pdf, %d fetch errors)",
                      code, len(recs), len(npdf), len(ferr))
             log.info("[%s] fetching OpenAIP coordinates ...", code)
@@ -249,35 +280,69 @@ def run(cfg: RunConfig, *, today: date | None = None,
             records_by_country[code] = recs
             no_pdf += npdf
             fetch_errors += ferr
+        stats[code] = {"discovered": len(recs) + len(npdf) + len(ferr),
+                       "parsed": len(recs), "no chart": len(npdf), "errors": len(ferr)}
 
-    # Advisory LLM extraction-QA pass (ADR-0003, R4.10). Report-only: it never
+    # Advisory LLM extraction-QA pass (ADR-0003). Report-only: it never
     # touches the dataset, guard, or exit code. Runs over ALL parsed records.
     if cfg.llm_review:
         _run_llm_review(records_by_country, workspace, cfg.llm_model or None)
 
     log.info("Assembling normalized dataset ...")
     asm = assemble.assemble(
-        records_by_country, indexes_by_country, airac_cycle=cycle, effective_date=eff
+        records_by_country, indexes_by_country, airac_cycle=cycle, effective_date=eff,
+        public=mode == "publish",
     )
     dataset = asm.dataset
+    if mode == "publish" and cutoff != eff:
+        dataset["metadata"]["chart_cutoff"] = cutoff
     feature_count = dataset["metadata"]["feature_count"]
     log.info("Assembled %d AVGAS features (%d non-AVGAS, %d dropped for missing coords)",
              feature_count, len(asm.non_avgas), len(asm.unmatched_coords))
     if asm.rejected_countries:
         log.warning("Rejected providers: %s", asm.rejected_countries)
 
-    # Never-worse guard. In dry-run the fixture set is deliberately tiny, so the
-    # production floor doesn't apply unless the caller set a custom one.
+    joined = Counter(f["properties"]["country"].lower() for f in dataset["features"])
+    counts = {code: joined[code] for code in codes}
+    previous = {}
+    if mode == "publish":
+        if gh is None:
+            gh = _build_github_client()
+        try:
+            previous = publish.last_counts(gh)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            return RunOutcome(status="failed", cycle=cycle, detail=f"Cannot read release baseline: {exc}")
+        if previous:
+            previous_count = sum(previous.values())
+
     floor = cfg.floor
-    if cfg.dry_run and cfg.floor == validate.DEFAULT_FLOOR:
+    if (cfg.dry_run or (cfg.local and cfg.countries)) and cfg.floor == validate.DEFAULT_FLOOR:
         floor = 1
     guard = validate.check(
         feature_count, previous_count,
         floor=floor, max_drop=cfg.max_drop, override=cfg.override_guard,
     )
 
-    # Build the report data (unparseable = unknown records; no_fuel = nil records).
-    unparseable, no_fuel = _split_non_avgas(records_by_country)
+    if asm.rejected_countries or fetch_errors:
+        guard = validate.GuardResult(False, "Provider rejection or retrieval failure; see report.")
+    elif guard.ok:
+        # Only an explicitly documented omission can explain an initial zero.
+        # Keep every prior provider in the comparison, even on manual override.
+        for code in codes:
+            if counts[code] == 0 and code not in previous:
+                confirmed_empty = getattr(providers.get_parser(code), "confirmed_empty", None)
+                if confirmed_empty and confirmed_empty(records_by_country[code]):
+                    log.info("[%s] Fuel sections explicitly omitted; no markers.", code)
+                    del counts[code]
+        guard = validate.check_providers(counts, previous, max_drop=cfg.max_drop,
+                                         override=cfg.override_guard)
+
+    unparseable, no_fuel, jet_only = _split_non_avgas(records_by_country)
+    for code, row in stats.items():
+        for label, items in (("unknown", unparseable), ("NIL", no_fuel), ("Jet only", jet_only),
+                             ("unmatched", asm.unmatched_coords), ("ineligible", asm.ineligible)):
+            row[label] = sum(i.startswith(code.upper()) for i in items)
+        row["joined"] = joined[code]
     rdata = report.ReportData(
         cycle=cycle,
         effective_date=eff,
@@ -290,6 +355,10 @@ def run(cfg: RunConfig, *, today: date | None = None,
         unmatched_coords=asm.unmatched_coords,
         fetch_errors=sorted(fetch_errors),
         rejected_countries=asm.rejected_countries,
+        ineligible=asm.ineligible,
+        jet_only=jet_only,
+        provider_counts=stats,
+        local_cutoff=cutoff if cfg.as_of else None,
     )
     report_path = os.path.join(workspace, "report.md")
     report_md = report.write_report(rdata, report_path)
@@ -321,8 +390,7 @@ def run(cfg: RunConfig, *, today: date | None = None,
         )
 
     # Publish a Release + regenerate the manifest.
-    if gh is None:
-        gh = _build_github_client()
+    assert gh is not None
     log.info("Publishing Release %s ...", publish.tag_for_cycle(cycle))
     result = publish.publish_cycle(cycle, dataset, gh)
     # Materialize datasets INTO the site so the browser loads them same-origin:
@@ -340,16 +408,19 @@ def run(cfg: RunConfig, *, today: date | None = None,
     )
 
 
-def _split_non_avgas(records_by_country: dict[str, dict[str, dict]]) -> tuple[list[str], list[str]]:
+def _split_non_avgas(records_by_country: dict[str, dict[str, dict]]) -> tuple[list[str], list[str], list[str]]:
     unparseable: list[str] = []
     no_fuel: list[str] = []
+    jet_only: list[str] = []
     for recs in records_by_country.values():
         for icao, rec in recs.items():
-            if rec["fuel_state"] == "unknown":
+            if rec.get("fuel_state") == "unknown" and rec.get("jet_a1"):
+                jet_only.append(icao)
+            elif rec.get("fuel_state") == "unknown":
                 unparseable.append(icao)
-            elif rec["fuel_state"] == "nil":
+            elif rec.get("fuel_state") == "nil":
                 no_fuel.append(icao)
-    return sorted(unparseable), sorted(no_fuel)
+    return sorted(unparseable), sorted(no_fuel), sorted(jet_only)
 
 
 def _write_local(cfg: RunConfig, dataset: dict, cycle: str) -> dict:
@@ -374,6 +445,8 @@ def _write_local(cfg: RunConfig, dataset: dict, cycle: str) -> dict:
             }
         ],
     }
+    if cfg.as_of:
+        manifest["cycles"][0]["local_cutoff"] = cfg.as_of.isoformat()
     with open(os.path.join(web_data, "index.json"), "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=2)
     return manifest

@@ -21,12 +21,12 @@ import logging
 import os
 import re
 
-from avgasmap.interface import FuelRecord
+from avgasmap.interface import ChartSource, FuelRecord
+from avgasmap.providers import conditions as cond_mod
+from avgasmap.providers.lf import avt as avt_mod
+from avgasmap.providers.lf import grades as grades_mod
 
 log = logging.getLogger("avgasmap.lf")
-from avgasmap.providers.lf import avt as avt_mod
-from avgasmap.providers.lf import conditions as cond_mod
-from avgasmap.providers.lf import grades as grades_mod
 
 # Metropolitan/overseas French ICAOs use "LF" + two letters (e.g. LFAV). We
 # deliberately skip "LF##" ULM strips and non-French ICAOs sharing the folder.
@@ -98,6 +98,7 @@ class LfParser:
     code = "lf"                       # lowercased ICAO prefix (provider identity)
     icao_pattern = r"^LF[A-Z]{2}$"
     openaip_iso = ["fr"]              # ISO cc(s) for the OpenAIP coordinate fetch
+    source = ChartSource("France", "VFR", r"AD\s*2\s+{icao}\s+VAC\.pdf", "SIA", publish_text=True)
 
     # --- CountryParser interface -------------------------------------------
 
@@ -197,3 +198,5 @@ class LfParser:
             "source_text": avt,
             "amdt": amdt,
         }
+
+    parse_text = parse_markdown

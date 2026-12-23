@@ -96,7 +96,7 @@ jobs:
 
       # Deploy Pages ONLY when a cycle was actually published. A skipped
       # (non-AIRAC) or guard-failed run leaves the last good site + manifest
-      # live rather than deploying an empty manifest over it (R7.5/R8.4).
+      # live rather than deploying an empty manifest over it.
       - name: Configure Pages
         if: steps.run.outputs.status == 'published'
         uses: actions/configure-pages@v5

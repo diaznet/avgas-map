@@ -48,7 +48,7 @@ else, say "aerodrome".
 
 ### Map feature
 A published GeoJSON `Point` feature on the map. It is a Fuel record with state
-`available` joined by ICAO to its OpenAIP coordinates. AVGAS-only: aerodromes
+`available` joined by ICAO to an eligible fixed-wing OpenAIP facility. AVGAS-only: aerodromes
 whose fuel state is `nil` or `unknown` are never map features (they appear only
 in the processing report).
 - Avoid: "marker" (that's the rendered UI element) and "aerodrome" (a feature is
@@ -82,7 +82,8 @@ keeps retained history renderable after the schema moves.
 
 ### Source text
 The verbatim fuel text captured from a country's source document, stored on the
-fuel record and displayed in the map feature's popup. Country-agnostic name; for
+fuel record. Published AD 2 features leave this field empty and display
+normalized facts and source references instead. Country-agnostic name; for
 France it is the raw AVT block. (Earlier drafts called this `avt_raw`, a
 France-specific name that must not leak into the shared contract.)
 
@@ -93,8 +94,8 @@ gaps. It is **not** part of the data path: it never writes the published dataset
 never gates publishing, never touches the never-worse guard, and never edits
 code. It runs locally (Ollama on the runner, no external API) and outside the
 publish path. Its sole output is suggestions for humans; see "Extraction
-suggestion". (Deterministic published extraction — the "no runtime LLM" rule,
-R4.9 — is unaffected: the QA pass sits beside the pipeline, not inside it. ADR-0003.)
+suggestion". Published extraction remains deterministic; see
+[ADR-0003](docs/adr/0003-llm-extraction-qa-advisory-only.md).
 - Avoid: calling this "the parser" or "extraction" — it validates extraction, it
   does not perform it.
 
@@ -115,12 +116,17 @@ not assign coordinates (the OpenAIP join does). France is the first parser.
 
 **Naming rule (mandatory):** a provider is identified everywhere by its
 **lowercased ICAO prefix** — the two-letter ICAO region code its aerodromes
-share (France = `lf`, Germany = `ed`), not the ISO country code. This applies to
+share (France = `lf`, civil Germany = `ed`, Austria = `lo`), not the ISO country code. This applies to
 the provider's package/folder name, its registry key, its `code` attribute, the
 keys used to iterate providers, and the `country` property + attribution key in
 the published dataset (uppercased there, e.g. `LF`). Rationale: identity and
 filtering are ICAO-based (`^LF[A-Z]{2}`), so the ICAO prefix is the natural key.
 The one exception is the OpenAIP coordinate fetch (see OpenAIP ISO code).
+
+### Enabled provider
+A parser included in the automatic AIRAC build. A provider can be supported
+without an eligible marker: the chart may explicitly omit the fuel section.
+Only providers with joined features appear in the map's fuel attribution.
 
 ### OpenAIP ISO code
 The ISO 3166-1 alpha-2 country code(s) a provider declares **only** so the shared
@@ -142,6 +148,11 @@ The map defaults to the latest cycle.
 ### Effective date
 The date an AIRAC cycle's data becomes legally in force. Distinct from the
 publication date (~28 days earlier) and from a run date.
+
+### Chart cutoff
+The latest admissible chart effective date for a build. It can include
+amendments that took effect during the selected cycle,
+but is not a new cycle start or a statement that the chart set is complete.
 
 ### Canonical site URL
 The single absolute URL the deployed site is addressed by, used in the

@@ -1,4 +1,4 @@
-"""Tests for the advisory LLM extraction-QA pass (ADR-0003, R4.10).
+"""Tests for the advisory LLM extraction-QA pass (ADR-0003).
 
 The LLM client is faked, so these run without Ollama or a network. The point is
 to prove the pass is advisory, robust to bad model output, and mutation-free.

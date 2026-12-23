@@ -1,7 +1,7 @@
 """AIRAC cycle date arithmetic and the pipeline's today-is-AIRAC gate.
 
 AIRAC cycles are a fixed 28-day period anchored to a known epoch. We compute
-everything from that epoch — no stored calendar (see design.md). 28 days is a
+everything from that epoch — no stored calendar. 28 days is a
 whole number of weeks, so calendar/leap-year shifts are absorbed by date math.
 
 Epoch: cycle 2001 (the 1st cycle of 2020) became effective 2020-01-02. Every

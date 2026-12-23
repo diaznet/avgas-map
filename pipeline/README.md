@@ -24,6 +24,10 @@ avgasmap/
   pipeline.py        orchestration (compose all stages)
   providers/
     lf/              the France parser (VAC 10-AVT), keyed by ICAO prefix "lf"
+    ad2.py           shared AD 2 extraction and English table layout
+    eb/ ed/ el/ le/ li/ lo/ ls/  national AD 2 layout rules
+    fuel.py          grade and Jet A-1 recognition
+    conditions.py    condition flags from isolated fuel text
 run_pipeline.py      CLI entry point
 ```
 
@@ -42,17 +46,84 @@ where they come from.
   **repository root** and fill them in. `run_pipeline.py` loads that `.env` if
   `python-dotenv` is installed and the file exists. The `.env` is gitignored and
   must never be committed; it is never used in CI.
-- **Agents must never read `.env`.** A repo invariant (see [AGENTS.md](../AGENTS.md))
-  forbids any AI agent from reading, searching, or printing `.env`/secret files;
-  only `.env.example` is allowed. It's enforced by a `PreToolUse` hook
-  (`.kiro/hooks/`). Humans edit `.env` normally.
-- Only real (non-`--dry-run`) France runs need credentials. OpenAIP and OSM tiles
-  need none.
+- **Agents must never read `.env` or other secrets.** Follow the
+  [credential rules](../AGENTS.md#credentials-and-local-data). Only the
+  secret-free `.env.example` template is available to agents.
+- Only live WebDAV retrieval needs credentials. Reparse uses local charts and
+  still fetches OpenAIP. Dry runs require neither network nor credentials.
+- On macOS the live CLI uses `truststore` for system certificate verification.
+  Refresh the project virtual environment from `requirements.txt` before use.
+
+## Country coverage
+
+The default build runs France and all seven AD 2 providers. GitHub Actions
+retrieves their charts afresh. The public AD 2 features contain normalized
+conditions, issuer and amendment; verbatim AD 2 text stays local. A rerun
+of the in-force cycle admits amendments through the run date, recorded as
+`chart_cutoff` when later than cycle start. A future cycle cannot publish.
+
+Use **lowercase ICAO prefixes**, not ISO codes. From `pipeline/` with the
+project virtual environment active, preview all providers with **synthetic**
+charts and coordinates (not for navigation):
+
+```bash
+python run_pipeline.py --local --dry-run --cycle 2612 --country lf \
+  --country eb --country el --country ls --country li --country le \
+  --country ed --country lo
+```
+
+For copied autorouter charts, preserve the original folders, e.g.
+`_run/webdav/Italy/LIPU - Padova/Airport/AD 2 LIPU.pdf`. Use the cycle
+corresponding to the copy and a clean workspace per edition. From `pipeline/`:
+
+```bash
+python run_pipeline.py --local --cycle 2612 --as-of 2026-12-23 --workspace _run --reparse-only \
+  --country eb --country ls --country li --country le --country ed --country lo
+```
+
+Select only the countries present. Reparse never connects to autorouter but
+does fetch OpenAIP coordinates. If `_run/pdf/<prefix>/` exists it takes
+precedence for that provider, even when empty: use `<ICAO>.pdf` there. The
+copied tree is only used in **local reparse** mode and is never modified.
+Omit both `--reparse-only` and `--as-of` for authenticated WebDAV retrieval. Inspect
+`_run/report.md` for skipped sites before interpreting results.
+Local output replaces the local `web/data/index.json`, not the published map.
+
+For civil Germany (`ed`, coordinates from `de`) and Austria (`lo`, coordinates
+from `at`), use `Germany/` and `Austria/` under `_run/webdav/` with the same
+`<ICAO> - <name>/Airport/AD 2 <ICAO>.pdf` layout.
+An unexplained empty provider fails the guard. German `ET` and the separate
+`Germany Military/` directory are not selected.
+
+The following observations are from 261 copied AD 2 texts for cycle 2612,
+not a live count. Six AD 2 providers had confirmed AVGAS. The two Luxembourg
+documents omitted the fuel section; no fuel claim is made for either.
+
+| Provider | Evidence and limits |
+|---|---|
+| Belgium `eb` | 42 copied AD 2 texts: 6 with AVGAS (EBNM, EBSG, EBSH, EBSP, EBST, EBZR), 19 with AD 2.4 intentionally omitted, 12 blank fuel cells, 5 military-only fuel lists. Access restrictions are distinct from fuel details. EBNM lists UL91 at a pump; EBST lists it in the types row. EBKT diagrams are not fuel evidence. |
+| Germany `ed` | 42 of 47 copied DFS texts with AVGAS; 5 Jet-only. EDDG and EDVE also list UL91. At EDDN the general H24 entry is qualified by narrower AVGAS hours in AD 2.4. EDTL transfer incomplete. |
+| Austria `lo` | 4 of 38 copied texts with AVGAS: LOGF, LOGO, LOGP and LOLS. No confirmed fuel entry in the other 34. LOGF and LOLS use a 27 Nov 2026 amendment, after the cycle start. LOAB transfer incomplete. |
+| Luxembourg `el` | EL folders are under `Belgium/`; coordinates still use `lu`. ELNT and ELUS explicitly omit AD 2.4. No standalone ELLX AD 2 text in the inventory. |
+| Switzerland `ls` | 5 of 6 with AVGAS. Fuel/oil tables may omit the oil line; a defuelling restriction is not a fuel denial. LSZC was Jet-only. LSZG parking diagrams alone are not sufficient evidence. |
+| Italy `li` | 39 of 78 with AVGAS. Read ENAV bilingual fuel rows, translated hours and service notes. LIBD also lists UL91 in a remark. Generic AVGAS does not imply 100LL. Check club access and prior notice in the source text. |
+| Spain `le` | 34 of 48 with AVGAS, including Santander (LEXJ). Keep supplier contacts separate from ramp agents. Excludes GC/GE and ambiguous shared-ICAO documents. |
+| Andorra, Monaco | Only civil heliports (OpenAIP type 7) found in both exports. No provider. |
+
+These are sample observations, **not current fuel advice**. The parser requires
+a matching ICAO heading and identifiable fuel value in AD 2.4. It reads
+refuelling hours from AD 2.3, linked remarks, and the source amendment where
+available. Scanned, translated-only or unsupported tables need further work;
+missing information is not evidence of unavailable fuel. Never infer fuel from
+OpenAIP. Direct national retrieval in the pipeline is disabled: no confirmed mirror gap and
+reuse clearance yet (see [ADR-0004](../docs/adr/0004-official-chart-coverage.md)
+and [ENAIRE's notice](https://www.enaire.es/aviso_legal), section 6).
 
 ## CLI
 
 ```
 python run_pipeline.py [--country CC ...] [--cycle YYNN] [--local] [--dry-run]
+                       [--reparse-only] [--as-of YYYY-MM-DD]
                        [--override-guard] [--workspace DIR]
 ```
 
@@ -60,12 +131,16 @@ python run_pipeline.py [--country CC ...] [--cycle YYNN] [--local] [--dry-run]
 - `--local` — write `web/data/dataset-<cycle>.geojson` + `index.json` instead of
   publishing a Release (for local preview).
 - `--cycle YYNN` — force a cycle, bypassing the today-is-AIRAC gate.
-- `--override-guard` — bypass the relative-drop guard (the absolute floor is
-  always enforced).
+- `--as-of YYYY-MM-DD` — only with `--local --reparse-only --cycle`. Include
+  amendments through this date, which must fall within the selected cycle and
+  cannot be in the future. The local manifest, map and report identify the cutoff.
+  Cached reparses default to the cycle start. Fresh current-cycle runs use today.
+- `--override-guard` — bypass only the relative-drop checks, never the
+  production floor, provider failures or missing providers.
 - `--workspace DIR` — where intermediate files and `report.md` are written
   (default: a temp dir; CI points this somewhere the artifact upload can find).
 
-Exit code is non-zero only when a run fails the guard, so CI aborts the deploy
+Exit code is non-zero on failure, so CI aborts the deploy
 and the previously deployed site stays live.
 
 ## AIRAC dates
@@ -87,8 +162,14 @@ most recent successfully published count:
   previous publish; catches partial breakage. Bypass with `--override-guard`
   for a legitimately large change (the floor still applies).
 
-Tune the constants in `validate.py`. France alone yields ~296 AVGAS aerodromes,
-so the 200 floor leaves headroom.
+The baseline comes from the latest release asset, counted by ICAO prefix even
+for older schemas. Relative checks apply both globally and by provider.
+An unreadable baseline, retrieval errors, a rejected provider, a missing
+previously published provider or unexplained zero joined features blocks
+publication. Luxembourg may have zero only if ELNT and ELUS were read, every
+EL record explicitly omits AD 2.4 and no EL marker was previously published.
+Only the complete enabled set can publish. Explicit
+country previews and offline fixtures use a one-feature minimum instead of 200.
 
 ## OpenAIP endpoint
 
@@ -110,33 +191,29 @@ These are the single place to update if OpenAIP relocates its export again
 python -m pytest
 ```
 
-The France parser is tested against fixtures in `tests/fixtures/lf/cases.py`
-modelling the documented spike edge cases (grades, positional NIL, table-layout
-fallback, unparseable military charts, etc.). Network and GitHub are mocked; the
-whole suite runs offline.
-
-> Note: the fixtures are hand-authored from the spike's documented examples
-> (the spike's cached output was removed). A real-PDF run
-> (`python run_pipeline.py --local` with credentials) is the way to confirm the
-> parser against live `pymupdf4llm` output.
+The offline suite uses synthetic VAC and AD 2 examples. It covers the
+[chart extraction rules](../AGENTS.md#chart-extraction), coordinate joins,
+preview scope and publishing guards. Compare parser changes with authorized
+local PDFs as well: synthetic text cannot establish actual PDF reading order.
 
 ## Adding a country
 
 Providers are named by their **lowercased ICAO prefix** (see
-[CONTEXT.md](../CONTEXT.md) "Country parser"), e.g. `lf` for France, `ed` for
-Germany — not the ISO country code.
+[CONTEXT.md](../CONTEXT.md) "Country parser"), e.g. `lf` for France — not the
+ISO country code.
 
 Add a `providers/<icao_prefix>/` package implementing the `CountryParser`
 protocol:
 
-- `code` — the lowercased ICAO prefix (the package name), e.g. `"ed"`.
-- `icao_pattern` — regex an ICAO must match, e.g. `r"^ED[A-Z]{2}$"`.
-- `openaip_iso` — ISO country code(s) for the OpenAIP fetch, e.g. `["de"]`
+- `code` — the lowercased ICAO prefix (the package name), e.g. `"le"`.
+- `icao_pattern` — regex an ICAO must match, e.g. `r"^LE[A-Z]{2}$"`.
+- `openaip_iso` — ISO country code(s) for the OpenAIP fetch, e.g. `["es"]`
   (this is the only place the ISO code is used).
-- `chart_paths(country_dir)` and `parse(icao, chart_path) → FuelRecord`.
+- `source` — WebDAV directory, subdirectory, exact chart pattern and publisher.
+- `chart_paths(country_dir)`, `parse(icao, chart_path, md_dump_dir)` and
+  `parse_text(icao, text) → FuelRecord`.
 
-Register it in `providers/__init__.py` (keyed by `code`) and add its fuel-source
-attribution in `assemble.FUEL_ATTRIBUTION` (keyed by `code`). Retrieval, the
-OpenAIP join, assembly, publishing, and the front-end need no changes. The
-dataset's `country` property and attribution key are the uppercased ICAO prefix
-(e.g. `ED`).
+Add offline cases in `tests/fixtures/` and check real charts, joined records,
+exclusions and source permissions. Register it in `providers/__init__.py`.
+Dataset `country` and
+attribution keys use the uppercase ICAO prefix.

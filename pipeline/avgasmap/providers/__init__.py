@@ -33,10 +33,14 @@ def get_parser(code: str) -> CountryParser:
 def _load_builtin_parsers() -> None:
     """Import built-in parsers so they self-register. Called lazily."""
     # Import here to avoid import cycles at module load.
-    from avgasmap.providers.lf import LfParser  # noqa: F401
+    from avgasmap.providers import eb, ed, el, le, li, lo, ls
+    from avgasmap.providers.lf import LfParser
 
     if "lf" not in _REGISTRY:
         register(LfParser())
+    for module in (eb, ed, el, le, li, lo, ls):
+        if module.parser.code not in _REGISTRY:
+            register(module.parser)
 
 
 def ensure_loaded() -> dict[str, CountryParser]:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from avgasmap import coordinates
 from avgasmap.coordinates import Coordinate, build_index, export_url, fetch_country_index, join
 
@@ -12,12 +14,12 @@ def _openaip_geojson() -> dict:
         "features": [
             {
                 "type": "Feature",
-                "properties": {"icaoCode": "LFAV", "name": "Valenciennes Denain", "country": "FR"},
+                "properties": {"icaoCode": "LFAV", "name": "Valenciennes Denain", "country": "FR", "type": 2},
                 "geometry": {"type": "Point", "coordinates": [3.46, 50.33]},
             },
             {
                 "type": "Feature",
-                "properties": {"icaoCode": "LFOH", "name": "Le Havre", "country": "FR"},
+                "properties": {"icaoCode": "LFOH", "name": "Le Havre", "country": "FR", "type": 9},
                 "geometry": {"type": "Point", "coordinates": [0.088, 49.53]},
             },
             {   # malformed: no coordinates -> skipped
@@ -84,3 +86,18 @@ def test_join_is_case_insensitive_on_icao():
     idx = build_index(_openaip_geojson())
     res = join({"lfav": {"icao": "lfav"}}, idx)
     assert "lfav" in res.joined
+
+
+@pytest.mark.parametrize("kind", [4, 7, 8, None, 99])
+def test_ineligible_or_unknown_facility_cannot_join(kind):
+    data = _openaip_geojson()
+    data["features"][0]["properties"]["type"] = kind
+    result = join({"LFAV": {}}, build_index(data))
+    assert not result.joined and result.ineligible == ["LFAV"]
+
+
+def test_conflicting_duplicates_do_not_overwrite_coordinates():
+    data = _openaip_geojson()
+    data["features"][1]["properties"]["icaoCode"] = "LFAV"
+    with pytest.raises(ValueError, match="LFAV"):
+        build_index(data)

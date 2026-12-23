@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from datetime import date
 from pathlib import Path
 
 
@@ -44,12 +45,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--country",
         action="append",
         metavar="CC",
-        help="Restrict to specific country codes (repeatable). Default: all enabled.",
+        help="ICAO prefix (repeatable). Use --local for subsets; publication requires all countries.",
     )
     p.add_argument(
         "--cycle",
         metavar="YYNN",
         help="Force a specific AIRAC cycle id, bypassing the today-is-AIRAC gate.",
+    )
+    p.add_argument(
+        "--as-of",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Local reparse only: include amendments effective by this date in the selected cycle.",
     )
     p.add_argument(
         "--local",
@@ -109,9 +116,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    _load_dotenv_if_present()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.as_of and not (args.local and args.reparse_only and args.cycle):
+        parser.error("--as-of requires --local --reparse-only --cycle")
 
     # --reparse-only rebuilds from cached charts: it needs a workspace to read
     # them from, and makes no sense with --dry-run (which uses fixtures).
@@ -122,15 +131,23 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--reparse-only requires --workspace <DIR> (where the "
                          "charts were previously downloaded)")
 
+    if sys.platform == "darwin" and not args.dry_run:
+        import truststore
+
+        truststore.inject_into_ssl()
+
     # Import here so --help works even before deps are installed.
     from avgasmap.logconfig import configure
     from avgasmap.pipeline import RunConfig, run
 
     configure(verbose=args.verbose)
+    if not args.dry_run and not args.reparse_only:
+        _load_dotenv_if_present()
 
     cfg = RunConfig(
         countries=args.country,
         cycle=args.cycle,
+        as_of=args.as_of,
         local=args.local,
         dry_run=args.dry_run,
         override_guard=args.override_guard,
@@ -154,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Expose the outcome to the CI workflow so it deploys Pages ONLY when a cycle
     # was actually published — a skipped (non-AIRAC) or guard-failed run must not
-    # deploy an empty manifest over the last good site (R7.5/R8.4).
+    # deploy an empty manifest over the last good site.
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
         try:

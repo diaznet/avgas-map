@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+from functools import partial
 
 import pytest
 
 from avgasmap import retrieval
-from avgasmap.retrieval import MissingCredentialsError, RetrievalResult, retrieve_france
+from avgasmap.providers.lf import LfParser
+from avgasmap.retrieval import MissingCredentialsError
+
+retrieve_france = partial(retrieval.retrieve, LfParser())
 
 
 class MockWebDav:
@@ -55,14 +59,20 @@ def _france_fixture() -> MockWebDav:
 
 def test_lists_only_french_lf_aerodromes():
     client = _france_fixture()
-    folders = retrieval.list_france_aerodromes(client)
-    assert folders == ["LFAV - Valenciennes Denain", "LFOH - Le Havre"]
+    folders = retrieval.list_aerodromes(client, LfParser())
+    assert list(folders.values()) == ["LFAV - Valenciennes Denain", "LFOH - Le Havre"]
 
 
 def test_finds_vac_pdf_prefers_vac_named():
     client = _france_fixture()
-    p = retrieval.find_vac_pdf(client, "LFAV - Valenciennes Denain")
+    p = retrieval.find_chart(client, LfParser(), "LFAV", "LFAV - Valenciennes Denain")
     assert p.endswith("AD 2 LFAV VAC.pdf")
+
+
+def test_unrelated_pdf_is_not_a_vac():
+    client = _france_fixture()
+    client._listings["France/LFOH - Le Havre/VFR"] = ["AD 2 LFAV VAC.pdf", "other.pdf"]
+    assert retrieval.find_chart(client, LfParser(), "LFOH", "LFOH - Le Havre") is None
 
 
 def test_retrieve_downloads_to_icao_named_files(tmp_path):

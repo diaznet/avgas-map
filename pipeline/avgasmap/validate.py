@@ -9,11 +9,11 @@ so a re-run of the same cycle is compared to the last good publish). Two checks:
                         dropping a chunk).
 
 On failure the pipeline must NOT publish and must leave the previous published
-cycle intact (R7.4/R7.5). A documented manual override allows a legitimately
+cycle intact. A documented manual override allows a legitimately
 large change to proceed.
 
 Thresholds are configurable constants; defaults suit France alone (~296 AVGAS
-aerodromes in the spike, so floor 200 leaves headroom).
+aerodromes in the original VAC survey, so floor 200 leaves headroom).
 """
 
 from __future__ import annotations
@@ -28,6 +28,16 @@ DEFAULT_MAX_DROP = 0.20  # abort if new count < previous * (1 - 0.20)
 class GuardResult:
     ok: bool
     reason: str  # "" when ok, else a human-readable failure explanation
+
+
+def check_providers(counts: dict[str, int], previous: dict[str, int], *,
+                    max_drop: float, override: bool) -> GuardResult:
+    for code in sorted(counts.keys() | previous.keys()):
+        result = check(counts.get(code, 0), previous.get(code), floor=1,
+                       max_drop=max_drop, override=override)
+        if not result.ok:
+            return GuardResult(False, f"{code.upper()}: {result.reason}")
+    return GuardResult(True, "")
 
 
 def check(

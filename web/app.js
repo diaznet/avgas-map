@@ -227,8 +227,13 @@
 
     // Source text with a small FR/EN toggle.
     var raw = "";
-    if (props.source_text) {
-      var parts = splitFrEn(props.source_text);
+    if (!props.source_text && props.source) {
+      raw = '<div class="amdt">Check ' + escapeHtml(props.source) + ' AIP · ' +
+        escapeHtml(props.icao) + ' AD 2.3–2.4 for hours and restrictions by fuel and service.</div>';
+    } else if (props.source_text) {
+      var frenchVac = props.country === "LF" || props.country === "FR" ||
+        (!props.country && /^LF/.test(props.icao));
+      var parts = frenchVac ? splitFrEn(props.source_text) : { fr: props.source_text, en: "" };
       var id = "src" + (++_popupSeq);
       var hasEn = !!parts.en;
       var toggle = hasEn
@@ -239,7 +244,9 @@
           '" data-lang="en">EN</button></span>'
         : "";
       raw =
-        '<details><summary>Source text ' + toggle + "</summary>" +
+        (frenchVac ? '<details><summary>Source text ' :
+          '<details class="ad2-source" open><summary>Source text — conditions may vary by fuel or service') +
+        toggle + "</summary>" +
         '<div class="raw" id="' + id + '" data-fr="' + escapeHtml(parts.fr) +
         '" data-en="' + escapeHtml(parts.en) + '">' +
         escapeHtml(parts.fr) + "</div></details>";
@@ -290,7 +297,9 @@
       // Freshness only when both effective date and cycle are known.
       if (meta.effective_date && meta.airac_cycle) {
         el("freshness").textContent =
-          "AIRAC " + meta.airac_cycle + " · effective " + meta.effective_date;
+          "AIRAC " + meta.airac_cycle + " · effective " + meta.effective_date +
+          (meta.chart_cutoff ? " · Chart cutoff " + meta.chart_cutoff : "") +
+          (entry.local_cutoff ? " · Local chart cutoff " + entry.local_cutoff : "");
       } else {
         el("freshness").textContent = "";
       }

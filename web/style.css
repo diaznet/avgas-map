@@ -143,3 +143,4 @@ body {
 .avgas-popup details { margin-top: 0.3rem; }
 .avgas-popup details summary { cursor: pointer; font-size: 0.8rem; color: #0f2b46; }
 .avgas-popup .raw { white-space: pre-wrap; font-size: 0.75rem; color: #333; margin-top: 0.25rem; }
+.avgas-popup .ad2-source .raw { max-height: 24vh; overflow-y: auto; overflow-wrap: anywhere; }

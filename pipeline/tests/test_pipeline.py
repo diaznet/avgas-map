@@ -13,6 +13,136 @@ from avgasmap.publish import Release
 from tests.test_publish import MockGitHub
 
 
+def test_default_run_has_distinct_sources_and_filters_jet_only(tmp_path):
+    codes = ["lf", "eb", "el", "ls", "li", "le", "ed", "lo"]
+    cfg = RunConfig(cycle="2612", local=True, dry_run=True,
+                    workspace=str(tmp_path), web_data_dir=str(tmp_path))
+    out = run(cfg)
+    assert out.status == "local"
+    dataset = json.loads((tmp_path / "dataset-2612.geojson").read_text())
+    schema.validate_dataset(dataset)
+    assert set(dataset["metadata"]["attribution"]["fuel"]) == {c.upper() for c in codes}
+    assert {f["properties"]["country"] for f in dataset["features"]} == {c.upper() for c in codes}
+    assert "LEYY" in out.report_data.jet_only
+    assert out.report_data.provider_counts["le"]["joined"] == 1
+
+
+def test_no_subset_publication_or_unknown_country():
+    gh = MockGitHub()
+    for countries in (["lf"], ["lf", "le"], ["eb"], ["ed"], ["lo"]):
+        assert run(RunConfig(cycle="2612", countries=countries), gh=gh).status == "failed"
+    assert not gh.uploads
+    assert run(RunConfig(cycle="2612", countries=["et"], local=True)).status == "failed"
+
+
+def test_future_chart_cannot_enter_local_preview(tmp_path, monkeypatch):
+    from avgasmap import pipeline
+    from tests.helpers import valid_record
+
+    records = {"LEXX": valid_record(icao="LEXX", effective_from="2027-01-01")}
+    monkeypatch.setattr(pipeline, "_collect_records_live", lambda *a, **kw: (records, [], []))
+    out = run(RunConfig(cycle="2612", countries=["le"], local=True,
+                        workspace=str(tmp_path), web_data_dir=str(tmp_path)))
+    assert out.status == "failed" and "not yet effective" in out.report_md
+    assert not (tmp_path / "index.json").exists()
+
+
+def test_dated_local_reparse_accepts_only_effective_in_cycle_amendments(tmp_path, monkeypatch):
+    from avgasmap import pipeline
+    from avgasmap.coordinates import Coordinate
+    from tests.helpers import valid_record
+
+    def collect(*args, **kwargs):
+        return {"LOXX": valid_record(icao="LOXX", effective_from="2026-11-27")}, [], []
+
+    monkeypatch.setattr(pipeline, "_collect_records_live", collect)
+    monkeypatch.setattr(pipeline, "_fetch_index_live", lambda code: {"LOXX": Coordinate(15, 47, "Test")})
+    cfg = RunConfig(cycle="2612", countries=["lo"], local=True, reparse_only=True,
+                    workspace=str(tmp_path), web_data_dir=str(tmp_path))
+    today = date(2026, 12, 23)
+    for cutoff in (None, date(2026, 11, 26)):
+        cfg.as_of = cutoff
+        assert "not yet effective" in run(cfg, today=today).report_md
+    cfg.as_of = date(2026, 11, 27)
+    out = run(cfg, today=today)
+    assert out.status == "local"
+    entry = out.manifest["cycles"][0]
+    assert entry["effective_date"] == "2026-11-26" and entry["local_cutoff"] == "2026-11-27"
+    assert "2026-11-27" in out.report_md
+
+
+@pytest.mark.parametrize("cutoff,today,local", [
+    (date(2026, 11, 25), date(2026, 12, 23), True),
+    (date(2026, 12, 24), date(2026, 12, 25), True),
+    (date(2026, 12, 23), date(2026, 12, 22), True),
+    (date(2026, 12, 23), date(2026, 12, 23), False),
+])
+def test_chart_cutoff_cannot_cross_cycle_today_or_publication_boundary(cutoff, today, local):
+    cfg = RunConfig(cycle="2612", as_of=cutoff, reparse_only=True, local=local)
+    out = run(cfg, today=today)
+    assert out.status == "failed" and "--as-of" in out.detail
+
+
+def test_live_does_not_reuse_stale_workspace_chart(tmp_path, monkeypatch):
+    from avgasmap import pipeline, providers, retrieval
+
+    providers.ensure_loaded()
+    path = tmp_path / "pdf" / "le"
+    path.mkdir(parents=True)
+    (path / "LEXX.pdf").touch()
+    monkeypatch.setattr(retrieval, "retrieve", lambda *args: [retrieval.RetrievalResult("LEXX", "no-pdf")])
+    assert pipeline._collect_records_live("le", str(tmp_path)) == ({}, ["LEXX"], [])
+
+
+def test_local_copy_uses_only_selected_country_and_exact_pdf(tmp_path, monkeypatch):
+    from avgasmap import pipeline, providers, retrieval
+    from tests.fixtures import ad2
+
+    providers.ensure_loaded()
+    tree = tmp_path / "webdav" / "Spain"
+    for code in ("LEXX", "LEYY", "GCXX"):
+        folder = tree / f"{code} - Example" / "Airport"
+        folder.mkdir(parents=True)
+        (folder / f"AD 2 {code} ADC.pdf").touch()
+    chart = tree / "LEXX - Example" / "Airport" / "AD 2 LEXX.pdf"
+    chart.touch()
+    parser = providers.get_parser("le")
+    monkeypatch.setattr(retrieval, "retrieve", lambda *a: pytest.fail("remote retrieval"))
+
+    def parse(icao, path, md_dump_dir=""):
+        assert path == str(chart)
+        return parser.parse_text(icao, ad2(icao, "100LL"))
+
+    monkeypatch.setattr(parser, "parse", parse)
+    collect = pipeline._collect_records_live
+    assert collect("le", str(tmp_path), reparse_only=True) == ({}, [], [])
+    recs, missing, errors = collect("le", str(tmp_path), reparse_only=True, local_copy=True)
+    assert list(recs) == ["LEXX"] and missing == ["LEYY"] and not errors
+    (tmp_path / "pdf" / "le").mkdir(parents=True)
+    assert collect("le", str(tmp_path), reparse_only=True, local_copy=True) == ({}, [], [])
+
+
+def test_country_loss_cannot_hide_behind_overall_growth(tmp_path, monkeypatch):
+    from avgasmap import pipeline, providers
+    from avgasmap.coordinates import Coordinate
+    from tests.helpers import valid_dataset, valid_feature, valid_record
+
+    baseline = valid_dataset([valid_feature(), valid_feature(icao="EBXX", country="EB")])
+    gh = MockGitHub({"airac-2612": json.dumps(baseline).encode()})
+    monkeypatch.setattr(providers, "enabled_parsers", lambda: {"lf": providers.get_parser("lf")})
+    records = {i: valid_record(icao=i) for i in ("LFAV", "LFOH", "LFXX")}
+    monkeypatch.setattr(pipeline, "_collect_records_live", lambda *a, **kw: (records, [], []))
+    monkeypatch.setattr(pipeline, "_fetch_index_live", lambda code: {
+        i: Coordinate(2, 48, i) for i in records
+    })
+    cfg = RunConfig(cycle="2612", floor=1, workspace=str(tmp_path), override_guard=True)
+    out = run(cfg, gh=gh)
+    assert out.status == "failed" and "EB" in out.detail and not gh.uploads
+    broken = MockGitHub({"airac-2612": b"not a dataset"})
+    out = run(cfg, gh=broken)
+    assert out.status == "failed" and "baseline" in out.detail and not broken.uploads
+
+
 def test_dry_run_builds_valid_dataset_without_publish(tmp_path):
     cfg = RunConfig(cycle="2609", dry_run=True, workspace=str(tmp_path))
     out = run(cfg)
@@ -65,37 +195,52 @@ def test_guard_failure_aborts_publish(tmp_path):
 def test_publish_path_with_mock_github(tmp_path, monkeypatch):
     """Non-dry run with live-source functions monkeypatched to fixtures, and an
     injected mock GitHub client, exercises the publish + manifest path offline."""
-    from avgasmap import pipeline
+    from avgasmap import pipeline, providers
     from avgasmap.coordinates import Coordinate
-    from avgasmap.providers.lf import LfParser
-    from tests.fixtures.lf.cases import CASES
+    from tests.fixtures import CHARTS
 
-    parser = LfParser()
-    recs = {icao: parser.parse_markdown(icao, c["markdown"]) for icao, c in CASES.items()}
-    idx = {icao: Coordinate(lon=2.0, lat=48.0, name=f"{icao}") for icao in recs}
+    def collect(code, ws, **kwargs):
+        parser = providers.get_parser(code)
+        texts = CHARTS[code]
+        if code == "el":
+            texts = {i: f"AD 2.PVT-{i}-1\nSections intentionally left blank: AD-2.3, AD-2.4, AD-2.5"
+                     for i in ("ELNT", "ELUS")}
+        recs = {i: parser.parse_text(i, text) for i, text in texts.items()}
+        if code == "lo":
+            recs["LOXX"]["effective_from"] = "2026-11-27"
+        return recs, [], []
 
-    monkeypatch.setattr(pipeline, "_collect_records_live",
-                        lambda code, ws, keep_intermediates=False, reparse_only=False: (recs, [], []))
-    monkeypatch.setattr(pipeline, "_fetch_index_live", lambda code: idx)
+    monkeypatch.setattr(pipeline, "_collect_records_live", collect)
+    monkeypatch.setattr(pipeline, "_fetch_index_live", lambda code: {
+        i: Coordinate(lon=2.0, lat=48.0, name=i) for i in CHARTS[code]
+    })
 
     # A prior published cycle exists too, so we exercise materializing history.
-    gh = MockGitHub(existing={"airac-2605": b'{"type":"FeatureCollection","features":[]}'})
+    from tests.helpers import valid_dataset
+    gh = MockGitHub(existing={"airac-2605": json.dumps(valid_dataset()).encode()})
     web_data = tmp_path / "web" / "data"
-    cfg = RunConfig(cycle="2609", countries=["lf"], workspace=str(tmp_path),
+    cfg = RunConfig(cycle="2612", workspace=str(tmp_path),
                     web_data_dir=str(web_data), floor=1)
-    out = run(cfg, gh=gh)
+    out = run(cfg, gh=gh, today=date(2026, 12, 23))
 
     assert out.status == "published"
-    assert out.cycle == "2609"
-    assert "airac-2609" in gh.uploads
-    assert out.manifest["latest"] == "2609"
+    assert out.cycle == "2612"
+    assert "airac-2612" in gh.uploads
+    assert out.manifest["latest"] == "2612"
+    assert out.report_data.provider_counts["el"]["joined"] == 0
     # The published asset is a schema-valid dataset.
-    published = json.loads(gh._assets["airac-2609"].decode())
+    published = json.loads(gh._assets["airac-2612"].decode())
     schema.validate_dataset(published)
+    assert published["metadata"]["chart_cutoff"] == "2026-12-23"
+    assert set(published["metadata"]["countries"]) == {"LF", "EB", "ED", "LE", "LI", "LO", "LS"}
+    for feature in published["features"]:
+        props = feature["properties"]
+        assert bool(props["source_text"]) == (props["country"] == "LF")
+        assert props["source"] and props["avgas_grades"]
 
     # Datasets are materialized into web/data/ for same-origin serving, for the
     # current cycle AND every retained prior cycle (downloaded server-side).
-    assert (web_data / "dataset-2609.geojson").is_file()
+    assert (web_data / "dataset-2612.geojson").is_file()
     assert (web_data / "dataset-2605.geojson").is_file()
     # The site manifest lives in web/data/ with RELATIVE urls.
     site_manifest = json.loads((web_data / "index.json").read_text(encoding="utf-8"))
@@ -104,26 +249,28 @@ def test_publish_path_with_mock_github(tmp_path, monkeypatch):
 
 
 def test_guard_failure_does_not_publish(tmp_path, monkeypatch):
-    from avgasmap import pipeline
+    from avgasmap import pipeline, providers
     from avgasmap.coordinates import Coordinate
     from avgasmap.providers.lf import LfParser
     from tests.fixtures.lf.cases import CASES
 
     parser = LfParser()
+    monkeypatch.setattr(providers, "enabled_parsers", lambda: {"lf": parser})
     recs = {icao: parser.parse_markdown(icao, c["markdown"]) for icao, c in CASES.items()}
     idx = {icao: Coordinate(lon=2.0, lat=48.0, name=icao) for icao in recs}
     monkeypatch.setattr(pipeline, "_collect_records_live",
-                        lambda code, ws, keep_intermediates=False, reparse_only=False: (recs, [], []))
+                        lambda code, ws, **kwargs: (recs, [], []))
     monkeypatch.setattr(pipeline, "_fetch_index_live", lambda code: idx)
 
     gh = MockGitHub()
     cfg = RunConfig(cycle="2609", countries=["lf"], workspace=str(tmp_path), floor=9999)
     out = run(cfg, gh=gh)
     assert out.status == "failed"
+    assert "floor" in out.detail
     assert gh.uploads == []  # nothing published on guard failure
 
 
-# --- fail-fast dependency check (R7.10) -------------------------------------
+# --- fail-fast dependency check ---------------------------------------------
 
 class _BrokenDepParser:
     """A provider whose chart-conversion dependency is missing/broken."""
@@ -178,7 +325,7 @@ def test_dry_run_skips_dependency_check(tmp_path):
         providers._REGISTRY.pop("zz", None)
 
 
-# --- --reparse-only (R7.12) -------------------------------------------------
+# --- --reparse-only ---------------------------------------------------------
 
 def test_reparse_only_skips_retrieval(tmp_path, monkeypatch):
     from avgasmap import pipeline, retrieval
@@ -192,7 +339,7 @@ def test_reparse_only_skips_retrieval(tmp_path, monkeypatch):
 
     def _boom(*a, **k):
         raise AssertionError("retrieval must be skipped in reparse-only mode")
-    monkeypatch.setattr(retrieval, "retrieve_france", _boom)
+    monkeypatch.setattr(retrieval, "retrieve", _boom)
     monkeypatch.setattr(lf_pkg, "_pdf_to_markdown", lambda path: CASES["LFAV"]["markdown"])
 
     recs, no_pdf, errs = pipeline._collect_records_live(
@@ -205,7 +352,7 @@ def test_reparse_only_skips_retrieval(tmp_path, monkeypatch):
 
 def test_reparse_only_empty_workspace_is_surfaced(tmp_path, monkeypatch, caplog):
     from avgasmap import pipeline, retrieval
-    monkeypatch.setattr(retrieval, "retrieve_france",
+    monkeypatch.setattr(retrieval, "retrieve",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("no retrieval")))
     # No pdf/lf directory at all -> no charts.
     with caplog.at_level("ERROR"):

@@ -5,7 +5,7 @@ and the `AMDT NN/YY` date format are specific to the SIA VAC layout and must not
 be treated as universal — other countries implement their own extraction behind
 the same CountryParser interface.
 
-Logic grounded in the spike (vac-avt-findings.md):
+France VAC extraction rules (see AGENTS.md, Chart extraction):
 - Anchor on the "10 - AVT" item label; cut at the next numbered item (11..19).
 - Markdown conversion wraps labels in ** and the colon may land inside/outside.
 - Table-layout fallback: when the anchor yields nothing (e.g. LFOH renders AD 2

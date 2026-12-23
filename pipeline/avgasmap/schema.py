@@ -2,11 +2,10 @@
 
 Every country parser's output and the published GeoJSON must conform to the
 shapes defined here. See CONTEXT.md for the domain terms (Map feature, Fuel
-state, AVGAS grade, Condition flags, Schema version) and design.md for the
-dataset layout.
+state, AVGAS grade, Condition flags, Schema version).
 
 Validation is deliberately strict and dependency-free (pure Python) so it can
-run anywhere and give auditable, specific rejection reasons (R5.4).
+run anywhere and give auditable, specific rejection reasons.
 """
 
 from __future__ import annotations

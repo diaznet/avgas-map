@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from avgasmap import providers, schema
-from avgasmap.interface import CountryParser, FuelRecord
+from avgasmap.interface import ChartSource, CountryParser, FuelRecord
 
 
 class FakeParser:
@@ -14,6 +14,7 @@ class FakeParser:
     code = "zz"                       # lowercased ICAO prefix (provider identity)
     icao_pattern = r"^ZZ[A-Z]{2}$"
     openaip_iso = ["zz"]              # ISO cc(s) for the OpenAIP fetch
+    source = ChartSource("Example", "Airport", r"{icao}\.pdf", "Example AIS")
 
     def __init__(self, records: dict[str, FuelRecord]):
         self._records = records
@@ -22,6 +23,9 @@ class FakeParser:
         return {icao: f"{country_dir}/{icao}.pdf" for icao in self._records}
 
     def parse(self, icao: str, chart_path: str, md_dump_dir: str = "") -> FuelRecord:
+        return self._records[icao]
+
+    def parse_text(self, icao: str, text: str) -> FuelRecord:
         return self._records[icao]
 
 

@@ -5,7 +5,7 @@ Takes the fuel records produced per country, keeps only those offering AVGAS
 OpenAIP by ICAO, and builds a schema-valid GeoJSON FeatureCollection with
 metadata. Records that are 'nil'/'unknown' are excluded from the map (they go to
 the report). A provider whose output does not conform to the schema is rejected
-in full (R5.4).
+in full.
 """
 
 from __future__ import annotations
@@ -13,11 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from avgasmap import coordinates, schema
+from avgasmap import coordinates, providers, schema
 from avgasmap.coordinates import Coordinate
-
-# Fuel-source attribution keyed by provider code (lowercased ICAO prefix).
-FUEL_ATTRIBUTION = {"lf": "SIA"}
 
 
 @dataclass
@@ -26,12 +23,14 @@ class AssemblyResult:
     # Diagnostics for the processing report:
     rejected_countries: dict[str, str] = field(default_factory=dict)  # cc -> reason
     unmatched_coords: list[str] = field(default_factory=list)         # ICAOs dropped
+    ineligible: list[str] = field(default_factory=list)
     non_avgas: list[str] = field(default_factory=list)                # nil/unknown ICAOs
 
 
-def _feature(record: dict, coord: Coordinate, code: str) -> dict:
+def _feature(record: dict, coord: Coordinate, code: str, public: bool) -> dict:
     # `code` is the provider's lowercased ICAO prefix (e.g. "lf"); the published
     # `country` property uses it uppercased (e.g. "LF").
+    source = providers.get_parser(code).source
     props = {
         "icao": record["icao"],
         "name": record.get("name") or coord.name,
@@ -40,9 +39,9 @@ def _feature(record: dict, coord: Coordinate, code: str) -> dict:
         "avgas_grades": record["avgas_grades"],
         "jet_a1": record["jet_a1"],
         "conditions": record["conditions"],
-        "source_text": record["source_text"],
+        "source_text": record["source_text"] if not public or source.publish_text else "",
         "amdt": record.get("amdt"),
-        "source": FUEL_ATTRIBUTION.get(code, code),
+        "source": source.publisher,
     }
     return {
         "type": "Feature",
@@ -58,6 +57,7 @@ def assemble(
     airac_cycle: str,
     effective_date: str,
     generated_at: str | None = None,
+    public: bool = False,
 ) -> AssemblyResult:
     """Assemble a validated dataset from per-provider fuel records + coord indexes.
 
@@ -66,6 +66,7 @@ def assemble(
     """
     generated_at = generated_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    providers.ensure_loaded()
     result = AssemblyResult(dataset={})
     features: list[dict] = []
     codes_used: list[str] = []  # provider codes (lowercased ICAO prefix)
@@ -78,6 +79,8 @@ def assemble(
         try:
             for icao, rec in records.items():
                 schema.validate_fuel_record(rec, where=f"{code}:{icao}")
+                if icao != rec["icao"] or icao[:2] != code.upper():
+                    raise schema.SchemaError(f"{code}:{icao}: inconsistent ICAO identity")
         except schema.SchemaError as exc:
             result.rejected_countries[code] = str(exc)
             continue
@@ -94,12 +97,13 @@ def assemble(
         index = indexes_by_country.get(code, {})
         join_res = coordinates.join(avgas_records, index)
         result.unmatched_coords.extend(join_res.unmatched)
+        result.ineligible.extend(join_res.ineligible)
 
         for icao in sorted(join_res.joined):
             rec, coord = join_res.joined[icao]
-            features.append(_feature(rec, coord, code))
+            features.append(_feature(rec, coord, code, public))
 
-        if avgas_records:
+        if join_res.joined:
             codes_used.append(code)
 
     result.non_avgas.sort()
@@ -115,7 +119,7 @@ def assemble(
             # `countries` and attribution keys are uppercased ICAO prefixes (LF).
             "countries": [c.upper() for c in codes_used],
             "attribution": {
-                "fuel": {c.upper(): FUEL_ATTRIBUTION.get(c, c) for c in codes_used},
+                "fuel": {c.upper(): providers.get_parser(c).source.publisher for c in codes_used},
                 "coordinates": coordinates.ATTRIBUTION,
             },
             "feature_count": len(features),

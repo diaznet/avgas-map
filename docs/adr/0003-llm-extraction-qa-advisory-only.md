@@ -5,8 +5,8 @@ Accepted
 
 ## Context
 Fuel extraction from the French VAC charts is deterministic, code-only (regex /
-rule) with no runtime LLM — see Requirement 4.9 and the "NO LLM at runtime"
-contract in [`vac-avt-findings.md`](../../.kiro/specs/avgas-map/vac-avt-findings.md).
+rule) with no runtime LLM — see the
+[fuel and coordinate contract](../../AGENTS.md#fuel-and-coordinate-contract).
 That choice was made for cost, determinism/auditability, and flight-safety (a
 model can hallucinate or drop a fuel grade — unacceptable for safety data).
 
@@ -14,10 +14,8 @@ The deterministic parser inevitably misses things a reader would catch: a grade
 stated in prose it didn't pattern-match, a mis-read NIL, a phone/website it
 skipped. Finding those today means eyeballing 273+ blocks by hand.
 
-The findings doc already anticipated this: "An LLM, if ever used, would be an
-offline QA/fallback pass on the residue, never a runtime dependency." A local
-LLM (Ollama on the GitHub Actions runner, open-weight model, no external API)
-makes such a pass free and keeps all chart data on the runner.
+Running the optional review locally with Ollama on the GitHub Actions runner
+keeps chart data on the runner and requires no paid API.
 
 ## Decision
 An LLM may be used **only as an advisory quality-assurance pass** over the
@@ -40,8 +38,8 @@ regression fixture. The LLM finds discrepancies; people turn them into rules.
 The published data and the code both stay under deterministic, reviewed control.
 
 ## Consequences
-- Requirement 4.9 (deterministic, code-only published extraction) is preserved
-  intact — the LLM sits beside the pipeline, not inside the data path.
+- Published extraction stays deterministic: the LLM sits beside the pipeline,
+  not inside the data path.
 - Extraction coverage improves over time because the QA pass surfaces exactly
   which deterministic rules to add, with the discrepancy doubling as a test case.
 - The QA pass is non-deterministic run-to-run; this is acceptable because it is
@@ -53,7 +51,7 @@ The published data and the code both stay under deterministic, reviewed control.
 ## Alternatives considered
 - **LLM auto-corrects the published dataset** (fumes straight into GeoJSON):
   rejected. Makes safety data non-deterministic and non-reproducible and admits
-  hallucinated/dropped grades — a direct violation of R4.9 and the flight-safety
+  hallucinated/dropped grades — a direct violation of the flight-safety
   framing. A wrong grade a pilot trusts is worse than a missing one.
 - **LLM as the primary extractor** (replace the rules): rejected for the same
   determinism/auditability/cost reasons the original code-only decision rested

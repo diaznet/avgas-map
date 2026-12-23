@@ -1,4 +1,4 @@
-"""Advisory LLM extraction-QA pass (report-only). See ADR-0003 and R4.10.
+"""Advisory LLM extraction-QA pass (report-only). See ADR-0003.
 
 This module NEVER writes the published dataset, gates publishing, touches the
 never-worse guard, or edits code. It reads already-parsed fuel records against
@@ -23,7 +23,7 @@ from typing import Iterable, Protocol
 
 log = logging.getLogger("avgasmap.llm_review")
 
-# Pinned default: chosen by benchmark (see design.md). qwen3:8b gave the best
+# Pinned default: in the original comparison, qwen3:8b gave the best
 # balance of low false-alarm rate (23%) and high bug-catch recall (83%),
 # dominating the prior qwen2.5:7b default (40% / 67%). It's a reasoning model,
 # hence slower — acceptable because the pass is separate and non-blocking. A
@@ -34,7 +34,7 @@ DEFAULT_MODEL = "qwen3:8b"
 # 273 one-offs. "other" is the catch-all. Scope is deliberately narrow: grades
 # and fuel state only. missed_brand/missed_contact were removed after two runs
 # produced ~only false positives there (a manual audit confirmed the
-# deterministic brand/contact detection was already correct). ADR-0003, R4.10.
+# deterministic brand/contact detection was already correct). See ADR-0003.
 SUGGESTION_KINDS = (
     "missing_grade",     # text states an AVGAS grade that avgas_grades omits
     "wrong_state",       # fuel_state looks wrong vs. the text (e.g. NIL mis-read)

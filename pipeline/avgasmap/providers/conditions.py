@@ -1,4 +1,4 @@
-"""France-specific detection of fuel condition flags from an AVT block.
+"""Detection of fuel condition flags from isolated fuel text.
 
 Produces the closed `conditions` shape (see CONTEXT.md "Condition flags"). The
 full AVT text is retained verbatim as source_text elsewhere, so anything not
@@ -9,18 +9,20 @@ from __future__ import annotations
 
 import re
 
-_ON_REQUEST = re.compile(r"\bO\s*/?\s*R\b|\bon\s+request\b|\bsur\s+demande\b", re.IGNORECASE)
-_PPR = re.compile(r"\bPPR\b", re.IGNORECASE)
+_ON_REQUEST = re.compile(r"\bO\s*/\s*R\b|\b(?:up)?on\s+(?:prior\s+)?request\b|\bsur\s+demande\b", re.IGNORECASE)
+_PPR = re.compile(r"\bPPR\b|\bsubject to prior permission\b", re.IGNORECASE)
 _SELF_SERVICE = re.compile(r"\bautomate\b|\bself[-\s]?service\b|\bCB\s+24\b|\bH24\b.*\bautomate\b", re.IGNORECASE)
-_RESERVED_BASED = re.compile(r"reserved?\s+(?:for|to)\s+based|r[eé]serv[eé].*bas[eé]s?", re.IGNORECASE)
+_RESERVED_BASED = re.compile(r"reserved?\s+(?:for|to)\s+based|r[eé]serv[eé].*bas[eé]s?"
+                             r"|\bexclusive use of local operators\b", re.IGNORECASE)
 _MIL_CIV = re.compile(r"\bMIL\b.*\bCIV\b|\bCIV\b.*\bMIL\b", re.IGNORECASE | re.DOTALL)
 _HOURS = re.compile(
-    r"\bHOR\b|\bH24\b|\bSR\b|\bSS\b|\d{3,4}\s*[-\u2013]\s*\d{3,4}",
+    r"\bHOR\b|\bHR AD\b|\bH24\b|\bHJ\b|\bduring day\b|\bSR\b|\bSS\b|\d{3,4}\s*[-\u2013]\s*\d{3,4}",
     re.IGNORECASE,
 )
 
 # Phone: optional +CC, an optional "(0)" trunk marker, then grouped digits.
-_PHONE = re.compile(r"(?:\+\d{1,3}\s*)?(?:\(0\)\s*)?\d(?:[\d .]{6,}\d)")
+_PHONE = re.compile(r"(?:\+\d{1,3}[- ]*)?(?:\(0\) *)?\d(?:[\d .]{6,}\d)")
+_INTERNATIONAL_PHONE = re.compile(r"\+ *\d{1,3}[-\s]*(?:\(0\) *)?\d[\d .]{6,}\d")
 
 # Website URL (http/https, and bare domains like totalenergi.es/… used by SIA).
 _WEBSITE = re.compile(
@@ -51,7 +53,8 @@ _PAYMENTS = [
     (re.compile(r"\bcash\b|\besp[eè]ces\b|\bnum[eé]raire\b", re.IGNORECASE), "cash"),
     (re.compile(r"\bcarte\b|\bCB\b|\bcard\b|\bvisa\b|\bmastercard\b", re.IGNORECASE), "card"),
     (re.compile(r"\bch[eè]que\b|\bcheck\b", re.IGNORECASE), "cheque"),
-    (re.compile(r"\bBP\s+card\b|\bsterling\b|\bcarte\s+(?:TOTAL|AIR\s+BP|SHELL|AVIA)\b", re.IGNORECASE), "fuel_card"),
+    (re.compile(r"\bBP\s+card\b|\bsterling\b|\bcarte\s+(?:TOTAL|AIR\s+BP|SHELL|AVIA)\b"
+                r"|\bCarnets? accepted:|\bBP-Carnet\b", re.IGNORECASE), "fuel_card"),
 ]
 
 # Canonicalize brand spellings to the display form.
@@ -106,17 +109,17 @@ def _detect_payment(text: str) -> list[str]:
     return found
 
 
-def _detect_phone(text: str) -> str | None:
-    m = _PHONE.search(text)
+def _detect_phone(text: str, international: bool) -> str | None:
+    m = (_INTERNATIONAL_PHONE if international else _PHONE).search(text)
     if not m:
         return None
     # Normalize whitespace, and keep the "(0)" trunk marker readable.
     return re.sub(r"\s+", " ", m.group(0)).strip()
 
 
-def detect_conditions(avt: str) -> dict:
-    """Return the closed conditions object for an AVT block."""
-    text = avt or ""
+def detect_conditions(text: str, *, international_phone: bool = False) -> dict:
+    """Return the closed conditions object for a fuel block."""
+    text = text or ""
     return {
         "on_request": bool(_ON_REQUEST.search(text)),
         "ppr": bool(_PPR.search(text)),
@@ -126,7 +129,7 @@ def detect_conditions(avt: str) -> dict:
         "has_hours": bool(_HOURS.search(text)),
         "payment": _detect_payment(text),
         "brand": _detect_brand(text),
-        "phone": _detect_phone(text),
+        "phone": _detect_phone(text, international_phone),
         "website": _detect_website(text),
         "email": _detect_email(text),
     }

@@ -7,12 +7,22 @@ records that conform to the normalized schema. A parser:
   - does NOT assign coordinates (the shared OpenAIP join does),
   - may parse its documents however it likes (chart type, layout, language).
 
-See CONTEXT.md ("Country parser", "Fuel record") and design.md.
+See CONTEXT.md ("Country parser", "Fuel record") and pipeline/README.md.
 """
 
 from __future__ import annotations
 
-from typing import Literal, Protocol, TypedDict, runtime_checkable
+from dataclasses import dataclass
+from typing import Literal, NotRequired, Protocol, TypedDict, runtime_checkable
+
+
+@dataclass(frozen=True)
+class ChartSource:
+    directory: str
+    subdirectory: str
+    filename: str  # full-match expression with an {icao} placeholder
+    publisher: str
+    publish_text: bool = False
 
 
 class FuelRecord(TypedDict):
@@ -26,6 +36,8 @@ class FuelRecord(TypedDict):
     conditions: dict            # closed shape, see CONTEXT.md "Condition flags"
     source_text: str            # verbatim source fuel text (FR: raw AVT block)
     amdt: str | None            # source effective-date marker (FR: "NN/YY")
+    effective_from: NotRequired[str]  # ISO date for cycle validation, not published
+    fuel_section_omitted: NotRequired[bool]  # explicitly blank AD 2.4, not a parse failure
 
 
 @runtime_checkable
@@ -42,6 +54,11 @@ class CountryParser(Protocol):
     code: str                   # lowercased ICAO prefix, e.g. "lf"
     icao_pattern: str           # regex an ICAO must match, e.g. r"^LF[A-Z]{2}$"
     openaip_iso: list[str]      # ISO cc(s) for the OpenAIP fetch, e.g. ["fr"]
+    source: ChartSource
+
+    def parse_text(self, icao: str, text: str) -> FuelRecord:
+        """Parse converted chart text, including offline fixture input."""
+        ...
 
     def chart_paths(self, country_dir: str) -> dict[str, str]:
         """Map ICAO -> local path of the chart document to parse.

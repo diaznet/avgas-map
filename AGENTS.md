@@ -1,131 +1,139 @@
-# AGENTS.md
+# AVGAS-Map contributor guide
 
-Guidance for agents working in AVGAS-Map. The full feature spec lives in
-[`.kiro/specs/avgas-map/requirements.md`](.kiro/specs/avgas-map/requirements.md);
-read it for user stories and acceptance criteria. This file holds only the
-durable rules that code won't tell you on its own.
+This is a free, static map for finding fixed-wing aerodromes with documented
+AVGAS. It is **not an official flight-planning source**. A missing marker is
+safer than an unsupported fuel claim or a pin at the wrong aerodrome.
 
-## What this is
+## Before changing behavior
 
-A free, statically-hosted map of aerodromes offering AVGAS, for pilots planning
-fuel stops. France ships first, sourced from the official SIA eAIP. No backend,
-no hosting cost.
+1. Check [coverage](README.md#supported-countries), [domain terms](CONTEXT.md)
+   and the relevant [decisions](docs/adr/). Distinguish published coverage
+   from a local preview. A successful sample run is not nationwide coverage.
+2. Document the intended behavior and acceptance criteria **before code**, in
+   the same change. Update the existing rule here, user-facing instructions in
+   the README, operational details in the [pipeline guide](pipeline/README.md)
+   or terminology in the glossary as appropriate. Record hard-to-reverse
+   decisions in an ADR. Only doc-invisible refactors and typo fixes can skip this.
+3. Identify affected providers, shared contracts and failure cases. Implement
+   in testable steps. Add a focused regression fixture for each extraction fix.
+   Verify both what appears on the map and what must stay off it.
 
-## Workflow (spec-first — mandatory)
+Keep hosting static and free. Pricing, routing, accounts, submissions, live
+NOTAM/outage status, OCR and native apps are outside the current scope.
 
-This project is built and maintained through its spec in
-[`.kiro/specs/avgas-map/`](.kiro/specs/avgas-map/). **Any new feature, behaviour
-change, or non-trivial modification MUST go through the spec before code**, in
-this order:
+## Credentials and local data
 
-1. **Requirements** (`requirements.md`) — capture the change as user stories +
-   EARS acceptance criteria. Update the glossary in
-   [`CONTEXT.md`](CONTEXT.md) and add a `docs/adr/` ADR if the decision is
-   hard-to-reverse.
-2. **Design** (`design.md`) — how it fits the architecture (the pluggable
-   provider model, the normalized-dataset contract, static hosting). Do not let
-   it contradict an invariant below without an explicit spec change.
-3. **Tasks** (`tasks.md`) — break it into incremental, testable, ordered steps
-   with requirement references.
-4. **Implementation** — only then write code, task by task, test-backed, keeping
-   the spec and code in lockstep (update the spec in the *same* change, never
-   after the fact).
+- Never open, search, print or otherwise inspect `.env`, `.env.*` or any
+  credential store. The only exception is the secret-free `pipeline/.env.example`.
+  Refer to `AUTOROUTER_USER`, `AUTOROUTER_PASS` and `GITHUB_TOKEN` by name
+  only. Humans configure local credentials; CI uses GitHub Actions secrets.
+  This rule applies to every tool, regardless of any automatic enforcement.
+- Scope searches to source files. Keep credentials, source PDFs, copied
+  WebDAV trees, converted text, reports, suggestions and generated datasets
+  out of Git. Use `pipeline/_run/` for working data; `web/data/` is generated.
+  Use synthetic cases in tests, not copied charts or operational claims.
 
-**Docs-before-code, every time.** Update the relevant docs (`requirements.md`,
-`design.md`, `tasks.md`, `CONTEXT.md`, and — when hard-to-reverse — a `docs/adr/`
-ADR) *before* touching code, in the same change. This is not optional and it is
-not "after the fact": if a change alters observable behaviour, a contract, a
-vocabulary, or a rule, the doc edit lands first. Never ship a behaviour change
-whose only record is the code.
+## Fuel and coordinate contract
 
-**Before every change, run a quick gap check:** does an existing requirement /
-design section / task / glossary term already cover this? If yes, update it in
-place. If no, add it. Do not leave a shipped behaviour undocumented, and do not
-let a doc describe behaviour the code no longer has.
+- `pipeline/avgasmap/interface.py` defines `CountryParser` and `FuelRecord`.
+  Parsers turn local documents into ICAO-keyed records. Shared code handles
+  transport, coordinates, assembly, validation and publication. The no-build
+  Leaflet app consumes only the normalized GeoJSON defined by `schema.py`.
+- A marker requires an explicit AVGAS grade, an eligible fixed-wing site and
+  an exact OpenAIP ICAO match ([ADR-0002](docs/adr/0002-icao-is-sole-identity-no-fuzzy-match.md)).
+  Report missing coordinates, conflicting identities and ineligible sites.
+  Never match by name or proximity. OpenAIP is not fuel evidence.
+- Normalize `100LL`, `UL91` (including `91 UL`) and `100/130`. A bare `AVGAS`
+  means grade unspecified; prefer specific grades when present. Jet A-1 is
+  secondary only. Exclude motor fuel, military codes and oils. Interpret `NIL`
+  only in the fuel value, not in the oil or hours cell. Missing, unreadable,
+  ambiguous or omitted fuel data is `unknown`, not unavailable.
+- Keep grade-specific hours, PPR, advance notice, local-use restrictions,
+  payment, self-service, MIL/CIV distinctions, supplier contacts and source
+  wording. Match brands as whole words; explicit names beat card inference.
+  Keep defuelling restrictions, aircraft access and fuel supply distinct.
+  Do not turn tank capacities into phone numbers or ramp agents into suppliers.
+- Keep published extraction deterministic. [ADR-0003](docs/adr/0003-llm-extraction-qa-advisory-only.md)
+  allows local Ollama review for grade/state discrepancies only. It reports
+  suggestions separately; it never changes code, data, guards or publishing.
+- Keep the condition shape closed within a schema version. For a new field,
+  update schema, validator, parser, manifest and UI together, bump the version
+  and keep old cycles renderable. Missing historical fields mean unknown.
 
-Only genuinely doc-invisible edits may skip the spec: typo/comment/formatting
-fixes, and refactors that change no observable behaviour, no contract, and no
-rule. Everything else — including bug fixes that correct user-visible behaviour
-(e.g. a wrong fuel provider) or add a rule (e.g. "match brands as whole words") —
-carries a doc trace, written first. When in doubt, start at requirements. Never
-jump to code for a feature and backfill the spec later.
+## Changing a provider
 
-## Invariants
+Read [Adding a country](pipeline/README.md#adding-a-country) and
+[ADR-0004](docs/adr/0004-official-chart-coverage.md) first. Use lowercase
+ICAO prefixes for packages and registry keys, uppercase prefixes for published
+country and attribution keys, and ISO codes only for OpenAIP exports.
+Register supported providers for the full AIRAC run. Check representative
+documents, exact joins, exclusions and attribution. For AD 2 providers publish
+normalized facts and references, not the underlying chart text. Keep original
+wording for local analysis. Coverage gaps must remain explicit.
 
-These are decided. Breaking one is a bug, not a style choice.
+Prefer shared autorouter WebDAV retrieval, bounded concurrency and retries.
+Select only exact documents for the intended ICAO; a missing PDF is not a
+transport error. List with webdavclient3, but keep the encoded HTTP GET for
+downloads: autorouter can omit `Content-Length`. A live run must use only its
+successful downloads. Local reparse uses either flat PDFs or the copied tree,
+never both. See [country runs](pipeline/README.md#country-coverage).
 
-- **The normalized dataset is the contract.** Every country provider emits the
-  same normalized GeoJSON; the front-end reads only that. Keep country-specific
-  shapes (eAIP quirks, PDF fields) inside the provider, never leak them into the
-  map or the combined dataset.
-- **Providers are pluggable per country.** A new country is a new provider
-  behind the common interface. Adding one must not require touching the map
-  front-end or the pipeline wiring.
-- **Static hosting only.** The site is static assets on GitHub Pages, and the
-  front-end loads aerodrome data from static files. Never introduce a backend
-  server or a paid service.
-- **Never publish worse data than last time.** If a provider or the pipeline
-  fails, keep the last known-good dataset. Do not overwrite it with an empty or
-  partial result.
-- **Flight-safety framing.** When the source doesn't specify a detail, render it
-  as "unknown", never as "unavailable". An aerodrome counts as offering AVGAS
-  only if the source indicates an AVGAS grade. The disclaimer (not an official
-  source) and source attribution (e.g. SIA France) are mandatory on the site.
-- **Never read secret files.** The agent must never read, open, print, search,
-  or otherwise access the contents of `.env` files or any other secret/credential
-  store (only `.env.example`, the secret-free template, is allowed). Reference
-  credentials by variable name (`AUTOROUTER_USER` / `AUTOROUTER_PASS`), never by
-  value. This is enforced by a `PreToolUse` hook (`.kiro/hooks/block-env-reads.json`
-  → `block_env_reads.py`) that blocks any read/search tool targeting a `.env`
-  file; the directive binds even where the hook doesn't reach.
+### Chart extraction
 
-## Out of scope (v1)
+- **France (`lf`):** keep `pymupdf4llm` reading order. Capture VAC item
+  `10 - AVT` through the next numbered item, usually `11 - RFFS`. Tolerate
+  split bold labels (`**10 -** **AVT :**`). Use the detached-table fallback
+  only when the anchor has no value (LFOH). Preserve the entire item even
+  across an oil heading (LFBG). Strip conversion noise but retain balanced
+  translation italics. Unreadable embedded fonts (LFRJ/LFRL) mean unknown.
+- **AD 2:** isolate the aerodrome's fuel types in 2.4, fuelling hours in 2.3
+  and linked fuel remarks. Use the fuel page's amendment. Never infer fuel
+  from a diagram, a capacity alone, an unrelated mention or a service schedule.
+  A dedicated pump or explicit additional grade can supplement a positive row.
+- **Belgium/Luxembourg:** the shared Belgium directory contains EB and EL.
+  Keep separate prefixes and coordinate exports. Follow private-site rows
+  across page breaks, including wrapped access instructions and payment notes.
+- **Germany/Austria:** use civil ED and LO only. Keep German grade-specific
+  exceptions ahead of general hours. Austrian bilingual tables can share one
+  value across languages; compact notes require an explicit fuel-types line.
+- **Switzerland/Italy/Spain:** Swiss headings can precede several tables.
+  Italian fuel/oil separators must not split `100/130`; retain translated
+  restrictions. Spanish LE excludes GC/GE; separate supplier and ramp contacts.
 
-Fuel pricing, countries other than France, user accounts or submitted data,
-routing between aerodromes, real-time NOTAM/outage status, native mobile apps.
-Don't build these without a spec change.
+## Publishing and map behavior
 
-## Environment
+- [ADR-0001](docs/adr/0001-latest-cycle-is-effective-not-published.md):
+  `latest` is effective, not merely published. Use the computed 28-day AIRAC
+  schedule. Refresh the current cycle through today's in-force amendments;
+  never publish future cycles. Only local reparses may set `--as-of`. Show
+  the chart cutoff separately from the cycle start.
+- Publish only the full enabled set. Reject invalid providers, failed inputs,
+  missing coverage and unreadable baselines. Check total and per-provider
+  counts against the last good release, including reruns. A manual override
+  applies only to relative drops. Luxembourg can contribute zero only when
+  both known charts explicitly omit AD 2.4 and there is no earlier positive
+  baseline. Keep the previous site on failure or skip.
+- Archive each cycle as a GitHub Release. Materialize retained datasets into
+  the Pages artifact and resolve relative URLs against the manifest; browser
+  requests to release redirects fail CORS. CI commits no generated output.
+- Verify clustering, ICAO/name search, grade and supplier filters, cycle
+  switching, errors, red AVGAS and black Jet badges, contact links and source
+  text. Show FR/EN controls only for distinct French VAC translations. Show
+  AD 2 conditions and source references. Preserve freshness, disclaimer, source attribution
+  and repository link. Keep `robots.txt`, `sitemap.xml` and search-console
+  verification together when changing the canonical site URL.
 
-**Stack:** Python data pipeline (`pipeline/`) + a no-build static front-end
-(`web/`, vanilla JS + Leaflet). No backend.
+## Verification
 
-**Layout:**
-- `pipeline/avgasmap/` — pipeline package (`schema.py`, `interface.py`,
-  `retrieval.py`, `coordinates.py`, `assemble.py`, `airac.py`, `validate.py`,
-  `publish.py`, `report.py`, `pipeline.py`, `logconfig.py`; providers under
-  `providers/<code>/`, e.g. `providers/lf/`).
-- `pipeline/run_pipeline.py` — CLI entry point.
-- `pipeline/tests/` — pytest suite + `fixtures/lf/`.
-- `web/` — `index.html`, `app.js`, `style.css`, `vendor/` (pinned Leaflet), and
-  `data/` (local-only output, gitignored).
+Use Python 3.12+ in `pipeline/.venv`; a broken system PyMuPDF installation
+can make every chart look unreadable. From `pipeline/`, use `.venv/bin/python`
+on macOS/Linux or `.venv\Scripts\python.exe` on Windows. Run `-m pytest` with
+the affected test files, then the full offline suite for shared changes.
+Use `--dry-run` for synthetic data. `--local` replaces the local preview;
+use a temporary `RunConfig.web_data_dir` to preserve an existing map.
+For real samples compare fuel, conditions, dates and omissions against the
+source and processing report. Serve `web/` over HTTP for browser checks.
 
-**Commands** (Windows / PowerShell; always use the venv interpreter, never the
-system `python` — the system pymupdf DLL is broken here and produces an empty
-dataset):
-- Create venv + deps: `python -m venv pipeline/.venv; .\pipeline\.venv\Scripts\python.exe -m pip install -r pipeline/requirements.txt`
-- Run tests (from `pipeline/`): `.\.venv\Scripts\python.exe -m pytest`
-- Generate a dataset locally: `.\pipeline\.venv\Scripts\python.exe pipeline\run_pipeline.py --local --cycle <YYNN> --workspace .\pipeline\_run`
-  - `--reparse-only` rebuilds from charts already in the workspace (skips the
-    download; still ~minutes because PDF→markdown dominates).
-  - `--keep-intermediates` dumps converted markdown to `<workspace>/md/<code>/`.
-  - `--dry-run` uses fixtures (no network).
-- Preview the site: serve `web/` with any static server
-  (`python -m http.server` from `web/`).
-
-There is no linter configured yet. Today (the dev date) is not an AIRAC effective
-date, so live runs need an explicit `--cycle`.
-
-## Agent skills
-
-### Issue tracker
-
-Issues live in the repo's GitHub Issues (via the `gh` CLI). See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Default triage vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context (`CONTEXT.md` + `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+For [issues](docs/agents/issue-tracker.md) and [triage](docs/agents/triage-labels.md),
+use the repository's GitHub workflow. For glossary or ADR changes, follow
+[domain documentation](docs/agents/domain.md).

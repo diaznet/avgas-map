@@ -1,6 +1,6 @@
 """Tests for the lf (France) parser: AVT extraction, grades, conditions, e2e.
 
-Fixture-driven and network-free. Covers the documented spike edge cases.
+Fixture-driven and network-free. Covers the documented VAC edge cases.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from avgasmap import schema
 import avgasmap.providers.lf as lf_pkg
 from avgasmap.providers.lf import LfParser
 from avgasmap.providers.lf import avt as avt_mod
-from avgasmap.providers.lf import conditions as cond_mod
+from avgasmap.providers import conditions as cond_mod
 from avgasmap.providers.lf import grades as grades_mod
 from tests.fixtures.lf.cases import CASES
 

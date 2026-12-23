@@ -6,7 +6,7 @@ effective_date + schema_version) and marks `latest` = the newest successfully
 published cycle. Valid because the pipeline never pre-publishes future cycles
 (ADR-0001).
 
-The pipeline commits NOTHING to the repo (R7.3): datasets live in Releases, the
+The pipeline commits NOTHING to the repo: datasets live in Releases, the
 manifest ships with the deployed site. The GitHub API client is injectable so
 this is unit-testable without network or a token.
 """
@@ -14,6 +14,7 @@ this is unit-testable without network or a token.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -158,6 +159,24 @@ class RestGitHubReleases:
         return None
 
 
+def last_counts(gh: GitHubReleases) -> dict[str, int]:
+    """Count by ICAO, including older releases whose country field was ISO."""
+    releases = gh.list_releases()
+    latest = build_manifest(releases)["latest"]
+    if latest is None:
+        if any(cycle_from_tag(release.tag) for release in releases):
+            raise ValueError("No readable AIRAC release asset")
+        return {}
+    data = gh.download_asset(tag_for_cycle(latest))
+    if not data:
+        raise ValueError(f"Missing baseline for AIRAC {latest}")
+    dataset = json.loads(data)
+    features = dataset["features"]
+    if not features or dataset["metadata"]["feature_count"] != len(features):
+        raise ValueError(f"Invalid baseline count for AIRAC {latest}")
+    return dict(Counter(f["properties"]["icao"][:2].lower() for f in features))
+
+
 def build_manifest(releases: list[Release]) -> dict:
     """Build index.json from all AIRAC releases (with an asset).
 
@@ -206,8 +225,8 @@ def publish_cycle(
     Returns the published tag, the fresh manifest (relative same-origin URLs), the
     published dataset bytes (so the caller writes the site copy without a
     re-download), and the retained cycle tags (so the caller can materialize all
-    cycles into the site). Any exception from `gh` propagates so the caller aborts
-    without touching the prior published state (R7.5).
+    cycles into the site). Any exception from `gh` propagates so the caller
+    aborts the deployment.
     """
     tag = tag_for_cycle(cycle_id)
     data = json.dumps(dataset, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
