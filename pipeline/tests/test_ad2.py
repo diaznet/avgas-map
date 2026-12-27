@@ -134,6 +134,63 @@ def test_luxembourg_omission_requires_both_readable_charts():
     assert not el.parser.confirmed_empty(records)
 
 
+def _luxembourg_chart(fuel):
+    return f"""AIP Belgium and Luxembourg
+AD 2.ELLX-1
+ELLX AD 2.3 Operational Hours
+8
+Fuelling
+H24
+9
+Handling
+PPR
+AMDT 002/2026
+19-FEB-2026
+AD 2.ELLX-2
+ELLX AD 2.4 Handling Services and Facilities
+ELLX AD 2.5 Passenger Facilities
+ELLX AD 2.6 Rescue and Fire Fighting Services
+2
+Fuel types
+{fuel}
+Oil types
+INFO not AVBL
+3
+Fuelling facilities and capacity
+Fuel truck and self-service
+4
+De-icing facilities
+On request
+14-MAY-2026
+14-MAY-2026
+AMDT 005/2026
+AD 2.ELLX-3
+24-DEC-2026
+AMDT 013/2026"""
+
+
+def test_joint_aip_unnumbered_oil_keeps_fuel_and_only_its_conditions():
+    chart = _luxembourg_chart("AVGAS 100 LL, JET A-1")
+    record = el.parser.parse_text("ELLX", chart)
+    assert record["avgas_grades"] == ["100LL"] and record["jet_a1"]
+    assert "H24" in record["source_text"] and "Fuel truck" in record["source_text"]
+    assert record["amdt"] == "005/2026" and record["effective_from"] == "2026-05-14"
+    assert record["conditions"]["self_service"] and record["conditions"]["has_hours"]
+    assert not record["conditions"]["ppr"] and not record["conditions"]["on_request"]
+    assert not el.parser.parse_text("ELNT", chart)["avgas_grades"]
+    assert not el.parser.parse_text("ELLX", chart + chart)["avgas_grades"]
+
+
+@pytest.mark.parametrize("value", ["", "JET A1", "NIL", "Unknown"])
+def test_luxembourg_third_chart_does_not_bypass_guard(value):
+    records = {i: el.parser.parse_text(i, f"AD 2.PVT-{i}-1\nIntentionally left blank: AD-2.4")
+               for i in ("ELNT", "ELUS")}
+    chart = _luxembourg_chart(value).replace("Fuel truck", "AVGAS 100 LL truck")
+    records["ELLX"] = el.parser.parse_text("ELLX", chart)
+    assert not records["ELLX"]["avgas_grades"]
+    assert not el.parser.confirmed_empty(records)
+
+
 def test_belgian_split_table_uses_only_positive_pump_evidence():
     chart = """AD 2.PVT-EBXX-1
 EBXX AD 2.4 Handling

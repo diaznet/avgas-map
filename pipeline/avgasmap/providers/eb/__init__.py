@@ -1,4 +1,4 @@
-"""Belgian private aerodromes: section headings can precede unrelated rows."""
+"""Joint Belgian/Luxembourg AIP: section headings can precede unrelated rows."""
 
 import re
 
@@ -32,10 +32,16 @@ def _access_notes(icao: str, block: str, text: str) -> list[str]:
 
 class BelgianParser(Ad2Parser):
     def extract(self, icao: str, text: str) -> FuelFields:
-        if not re.search(rf"^AD 2\.PVT-{icao}-1\b", text, re.M):
+        private = re.search(rf"^AD 2\.PVT-{icao}-1\b", text, re.M)
+        # Both layouts can put fuel and oil in row 2. Headings for AD 2.5
+        # and later sections sometimes precede the actual AD 2.4 table.
+        if not private and not re.search(rf"^AD 2\.{icao}-\d+\b", text, re.M):
             return super().extract(icao, text)
-        block = single(rf"^{icao} AD 2\.4\b(.*?)(?=^4\s+De-icing facilities\b)", text)
-        types = single(r"^2\s+Fuel types\s+(.+?)\s+Oil types\b", block)
+        sections = re.split(rf"^{icao} AD 2\.4\b", text, flags=re.I | re.M)
+        if len(sections) != 2:
+            return FuelFields()
+        block = single(r"\A(.*?)(?=^4\s+De-icing facilities\b)", sections[1])
+        types = single(r"^2\s+Fuel types\b[ \t]*:?[ \t]*((?:(?!^\d+[ \t]*$).)*?)^Oil types\b", block)
         if not types:
             return FuelFields()
         pumps = single(r"^3\s+Fuelling facilities and capacity\s+(.+)\Z", block)
@@ -46,17 +52,24 @@ class BelgianParser(Ad2Parser):
             r"(?: *\/ *self[- ]service)?[ \t]*$",
             pumps, re.I | re.M,
         )
-        after_types = re.split(r"^2\s+Fuel types\b", text, maxsplit=1, flags=re.I | re.M)[1]
-        fuel_page = re.split(r"^AD 2\.PVT-", after_types, maxsplit=1, flags=re.M)[0]
-        amdt = re.search(r"\bAMDT (\d+/\d{4})\s+(\d{2}-[A-Z]{3}-\d{4})", fuel_page)
+        after_types = re.split(r"^2\s+Fuel types\b", sections[1], maxsplit=1, flags=re.I | re.M)[1]
+        fuel_page = re.split(rf"^AD 2\.(?:PVT-)?{icao}-", after_types, maxsplit=1, flags=re.M)[0]
+        amdt = single(r"\bAMDT (\d+/\d{4})\b", fuel_page)
+        dates = set(re.findall(r"^(\d{2}-[A-Z]{3}-\d{4})[ \t]*$", fuel_page, re.M))
+        effective = chart_date(dates.pop()) if len(dates) == 1 else None
         payment = single(r"^4\s+De-icing facilities\b.*?^7\s+Remarks\s+(Payment:[^\n]*\bfuel\b[^\n]*)",
                          after_types)
         parts = ["Fuel types: " + types, pumps, payment]
+        if not private:
+            operations = single(rf"^{icao} AD 2\.3\b(.*?)^2\s+Fuel types\b", text)
+            hours = single(r"^8\s+Fuelling\s+(.+?)^9\s+Handling\b", operations)
+            if hours:
+                parts.append("Fuelling: " + hours)
         access = _access_notes(icao, block, text)
         if access:
             parts.append("Aerodrome access:\n" + "\n".join(access))
-        return FuelFields(types, "\n".join(filter(None, parts)), amdt[1] if amdt else None,
-                          chart_date(amdt[2]) if amdt else None, "\n".join(pump_grades))
+        return FuelFields(types, "\n".join(filter(None, parts)), amdt or None,
+                          effective, "\n".join(pump_grades))
 
 
 parser = BelgianParser("eb", "be", "Belgium", "AIM Belgium")
