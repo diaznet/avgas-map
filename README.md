@@ -57,6 +57,11 @@ markers do not mean fuel is unavailable. The Andorra and Monaco exports had no
 eligible fixed-wing sites; Andorra–La Seu (`LESU`) is in Spain.
 See [country coverage and source limitations](pipeline/README.md#country-coverage).
 
+New datasets link to the source PDF in each popup, with the fuel and service
+page numbers where identified. Autorouter links require your own login and
+may open a newer edition. Check the amendment and current NOTAMs before flying.
+See the [country-by-country reuse review](docs/adr/0004-official-chart-coverage.md#source-access-and-reuse-reviewed-24-december-2026).
+
 ## How it works
 
 - A **Python pipeline** (`pipeline/`) retrieves aerodrome charts from the

@@ -21,11 +21,12 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Callable, Protocol
 from urllib.parse import quote
 
-from avgasmap.interface import CountryParser
+from avgasmap.interface import CountryParser, FuelRecord
 from avgasmap.logconfig import get_logger
 
 log = get_logger(__name__)
@@ -36,6 +37,58 @@ USER_AGENT = "AVGAS-Map/0.1 (+https://github.com/; aerodrome AVGAS map pipeline)
 DEFAULT_WORKERS = 6
 DEFAULT_RETRIES = 3
 DEFAULT_BACKOFF = 1.5  # seconds, exponential base
+
+
+def chart_url(remote_path: str, root: str = WEBDAV_ROOT) -> str:
+    """Encode the exact listing path, never the local filename or a signed URL."""
+    segments = remote_path.split("/")
+    if len(segments) != 4 or any(s in ("", ".", "..") for s in segments):
+        raise ValueError("Unexpected chart path")
+    return root.rstrip("/") + "/" + "/".join(quote(s, safe="") for s in segments)
+
+
+def _austrian_documents(edition: str) -> dict[str, str]:
+    """Only use PDF links actually advertised in the dated Austro Control index."""
+    import requests
+
+    base = f"https://eaip.austrocontrol.at/lo/{edition}/"
+    try:
+        response = requests.get(base + "ad_2.htm", timeout=15, headers={"User-Agent": USER_AGENT})
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        log.warning("Austrian index unavailable (%s); retaining Autorouter document links", exc)
+        return {}
+    links = re.findall(
+        r'''href=["'](PART_3/AD_2/(?:PRI|SRY)/AD_2_(LO[A-Z]{2})/LO_AD_2_\2_en\.pdf)["']''',
+        response.text, re.I,
+    )
+    if not links:
+        log.warning("No Austrian AD 2 index links found; retaining Autorouter document links")
+    return {icao: base + path for path, icao in links}
+
+
+def attach_documents(code: str, records: dict[str, FuelRecord], remote_paths: dict[str, str],
+                     cycle_start: date, cutoff: date, *, live: bool) -> None:
+    """Prefer a publisher's edition, otherwise use the precise path we read."""
+    public = {}
+    if code == "lo" and live and any(r["avgas_grades"] for r in records.values()):
+        public = _austrian_documents(cutoff.strftime("%y%m%d"))
+    elif code == "lf":
+        month = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()[cycle_start.month - 1]
+        edition = f"{cycle_start.day:02}_{month}_{cycle_start.year}"
+        base = f"https://www.sia.aviation-civile.gouv.fr/media/dvd/eAIP_{edition}/Atlas-VAC/PDF_AIPparSSection/VAC/AD"
+        public = {icao: f"{base}/AD-2.{icao}.pdf" for icao in records}
+    for icao, record in records.items():
+        if not record["avgas_grades"]:
+            continue
+        url = public.get(icao)
+        if not url and icao in remote_paths:
+            url = chart_url(remote_paths[icao])
+        if not url:
+            continue
+        record["source_document"] = {"url": url, "pages": record.get("source_pages", {})}
+        if "source_updated" in record:
+            record["source_document"]["updated"] = record["source_updated"]
 
 
 class ChartListing(Protocol):
@@ -121,7 +174,7 @@ class Webdav3Client:
         # simpler and robust. URL-encode each path segment, preserving slashes.
         import requests
 
-        url = self._root + "/" + "/".join(quote(seg) for seg in remote_path.split("/"))
+        url = chart_url(remote_path, self._root)
         resp = requests.get(
             url, auth=self._auth, timeout=self._timeout,
             headers={"User-Agent": USER_AGENT},
@@ -135,6 +188,7 @@ class RetrievalResult:
     icao: str
     outcome: str  # "downloaded" | "no-pdf" | "error: ..."
     local_path: str | None = None
+    remote_path: str | None = None
 
 
 def list_aerodromes(client: ChartListing, parser: CountryParser) -> dict[str, str]:
@@ -225,7 +279,7 @@ def retrieve(
             if not remote:
                 return RetrievalResult(icao, "no-pdf")
             _download_with_retry(client, remote, dest, retries, backoff, sleep)
-            return RetrievalResult(icao, "downloaded", dest)
+            return RetrievalResult(icao, "downloaded", dest, remote)
         except Exception as exc:  # noqa: BLE001
             return RetrievalResult(icao, f"error: {exc}")
 

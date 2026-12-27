@@ -24,6 +24,7 @@ from pathlib import Path
 
 from avgasmap import airac, assemble, coordinates, providers, publish, report, validate
 from avgasmap.coordinates import Coordinate
+from avgasmap.interface import FuelRecord
 from avgasmap.logconfig import get_logger
 
 log = get_logger(__name__)
@@ -85,7 +86,8 @@ def _fixture_index(records: dict[str, dict], offset: int) -> dict[str, Coordinat
 def _collect_records_live(
     code: str, workspace: str, keep_intermediates: bool = False,
     reparse_only: bool = False, local_copy: bool = False,
-) -> tuple[dict[str, dict], list[str], list[str]]:
+    cycle_start: date | None = None, cutoff: date | None = None,
+) -> tuple[dict[str, FuelRecord], list[str], list[str]]:
     """Retrieve + parse one provider (by code). Returns (records, no_pdf, errors).
 
     When `keep_intermediates` is set, each chart's converted markdown is written
@@ -100,6 +102,7 @@ def _collect_records_live(
 
     parser = providers.get_parser(code)
     dest = os.path.join(workspace, "pdf", code)
+    remote_paths: dict[str, str] = {}
     if reparse_only:
         # Skip retrieval; parse whatever charts are already in the workspace.
         no_pdf, fetch_errors = [], []
@@ -107,6 +110,7 @@ def _collect_records_live(
         if local_copy and not os.path.isdir(dest) and (root / parser.source.directory).is_dir():
             dest = str(root / parser.source.directory)
             paths, no_pdf = retrieval.CopiedCharts(root).select(parser)
+            remote_paths = {i: Path(p).relative_to(root).as_posix() for i, p in paths.items()}
         else:
             paths = parser.chart_paths(dest)
         log.info("[%s] reparse-only: using charts already in %s", code, dest)
@@ -114,6 +118,7 @@ def _collect_records_live(
         results = retrieval.retrieve(parser, dest)
         # A reused workspace can still contain stale PDFs for a failed fetch.
         paths = {r.icao: r.local_path for r in results if r.outcome == "downloaded" and r.local_path}
+        remote_paths = {r.icao: r.remote_path for r in results if r.remote_path}
         no_pdf = [r.icao for r in results if r.outcome == "no-pdf"]
         fetch_errors = [f"{r.icao}: {r.outcome}" for r in results if r.outcome.startswith("error")]
 
@@ -128,10 +133,13 @@ def _collect_records_live(
         # that would later trip the guard with a misleading reason.
         log.error("[%s] reparse-only: no charts found in %s — nothing to parse "
                   "(run a normal retrieval first?)", code, dest)
-    records: dict[str, dict] = {}
+    records: dict[str, FuelRecord] = {}
     for icao, path in paths.items():
         log.debug("[%s] parsing %s", code, icao)
         records[icao] = parser.parse(icao, path, md_dump_dir=md_dir)
+    if cycle_start:
+        retrieval.attach_documents(code, records, remote_paths, cycle_start, cutoff or cycle_start,
+                                   live=not reparse_only)
     return records, no_pdf, fetch_errors
 
 
@@ -266,6 +274,7 @@ def run(cfg: RunConfig, *, today: date | None = None,
             recs, npdf, ferr = _collect_records_live(
                 code, workspace, keep_intermediates=cfg.keep_intermediates,
                 reparse_only=cfg.reparse_only, local_copy=cfg.local,
+                cycle_start=date.fromisoformat(eff), cutoff=date.fromisoformat(cutoff),
             )
             for icao in list(recs):
                 if recs[icao].get("effective_from", "") > cutoff:
@@ -472,15 +481,16 @@ def _materialize_site_data(cfg: RunConfig, cycle: str, result, gh) -> None:
     _write_dataset(cycle, result.dataset_bytes)
 
     # Every OTHER retained cycle: download its asset server-side.
-    for tag in result.retained_tags:
-        cid = publish.cycle_from_tag(tag)
-        if not cid or cid == cycle:
+    for entry in result.manifest["cycles"]:
+        cid = entry["cycle"]
+        if cid == cycle:
             continue
-        data = gh.download_asset(tag)
+        data = gh.download_asset(publish.tag_for_cycle(cid))
         if data:
+            entry["schema_version"] = json.loads(data)["metadata"]["schema_version"]
             _write_dataset(cid, data)
         else:
-            log.warning("Could not download dataset for cycle %s; site will 404 it", cid)
+            raise RuntimeError(f"Cannot materialize the retained dataset for cycle {cid}")
 
     with open(os.path.join(web_data, "index.json"), "w", encoding="utf-8") as fh:
         json.dump(result.manifest, fh, ensure_ascii=False, indent=2)

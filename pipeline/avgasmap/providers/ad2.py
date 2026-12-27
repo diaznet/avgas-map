@@ -37,6 +37,25 @@ def chart_date(value: str) -> str:
     return datetime.strptime(normalized, fmt).date().isoformat()
 
 
+def source_pages(pages: list[str], source: str) -> dict[str, int]:
+    """Locate row labels, not section headings or repeated grade mentions."""
+    labels = {
+        "fuel": r"^[ \t]*(?:2[ \t]+)?(?:Fuel(?:/oil)? types?|Tipi di carburante/Olio)[ \t]*(?::|$)",
+        "hours": r"^\s*\d{1,2}\s+(?:Rifornimento|Fuelling|Betankung)[ \t]*$",
+        "facilities": r"^[ \t]*Fuelling facilities and capacity[ \t]*$",
+    }
+    if "AD 2.20:" in source:
+        labels["restrictions"] = r"^Self-service tank[ \t]*$"
+    elif "Aerodrome access:" in source:
+        labels["restrictions"] = r"^(?:Non-home based pilots:|Aerodrome strictly PPR|Jet aircraft operations not allowed)"
+    positions = {}
+    for key, pattern in labels.items():
+        matches = [n for n, text in enumerate(pages, 1) if re.search(pattern, text, re.I | re.M)]
+        if len(matches) == 1:
+            positions[key] = matches[0]
+    return positions
+
+
 def _row(section: str, label: str, following: str) -> str:
     # The row number can be on a line of its own and differs between AIPs.
     value = single(
@@ -129,13 +148,17 @@ class Ad2Parser:
 
         try:
             with pymupdf.open(chart_path) as doc:
-                text = self.page_separator.join(page.get_text() for page in doc)
+                pages = [page.get_text() for page in doc]
         except (RuntimeError, ValueError, OSError) as exc:
             log.warning("%s: AD 2 conversion failed: %s", icao, exc)
-            text = ""
+            pages = []
+        text = self.page_separator.join(pages)
         if md_dump_dir:
             (Path(md_dump_dir) / f"{icao}.md").write_text(text, encoding="utf-8")
-        return self.parse_text(icao, text)
+        record = self.parse_text(icao, text)
+        if record["avgas_grades"]:
+            record["source_pages"] = source_pages(pages, record["source_text"])
+        return record
 
     def extract(self, icao: str, text: str) -> FuelFields:
         before = re.split(rf"^{re.escape(icao)}\s+AD\s*2\.4\b", text, maxsplit=1, flags=re.I | re.M)[0]

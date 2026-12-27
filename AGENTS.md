@@ -67,9 +67,11 @@ Read [Adding a country](pipeline/README.md#adding-a-country) and
 ICAO prefixes for packages and registry keys, uppercase prefixes for published
 country and attribution keys, and ISO codes only for OpenAIP exports.
 Register supported providers for the full AIRAC run. Check representative
-documents, exact joins, exclusions and attribution. For AD 2 providers publish
-normalized facts and references, not the underlying chart text. Keep original
-wording for local analysis. Coverage gaps must remain explicit.
+documents, exact joins, exclusions and attribution. Check the publisher's terms
+and the acquisition channel separately before enabling verbatim text. For
+uncleared material publish only facts and document references. Link to the
+selected PDF and its actual fuel and service pages; never publish credentials,
+local paths or guessed page numbers. Coverage gaps must remain explicit.
 
 Prefer shared autorouter WebDAV retrieval, bounded concurrency and retries.
 Select only exact documents for the intended ICAO; a missing PDF is not a

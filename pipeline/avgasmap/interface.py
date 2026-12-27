@@ -25,6 +25,12 @@ class ChartSource:
     publish_text: bool = False
 
 
+class SourceDocument(TypedDict):
+    url: str
+    pages: dict[str, int]
+    updated: NotRequired[str]
+
+
 class FuelRecord(TypedDict):
     """One aerodrome's fuel facts, keyed by ICAO. No coordinates."""
 
@@ -38,6 +44,9 @@ class FuelRecord(TypedDict):
     amdt: str | None            # source effective-date marker (FR: "NN/YY")
     effective_from: NotRequired[str]  # ISO date for cycle validation, not published
     fuel_section_omitted: NotRequired[bool]  # explicitly blank AD 2.4, not a parse failure
+    source_pages: NotRequired[dict[str, int]]
+    source_updated: NotRequired[str]
+    source_document: NotRequired[SourceDocument]
 
 
 @runtime_checkable

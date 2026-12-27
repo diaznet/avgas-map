@@ -62,6 +62,13 @@ conditions, issuer and amendment; verbatim AD 2 text stays local. A rerun
 of the in-force cycle admits amendments through the run date, recorded as
 `chart_cutoff` when later than cycle start. A future cycle cannot publish.
 
+Schema v3 records direct PDF references and one-based page positions for
+identified fuel and service rows. The map displays these independently of
+whether publication of the source wording is permitted. A flat PDF without
+its original path cannot establish an Autorouter link. SIA and Austro Control
+edition links are distinct from the rolling, login-required WebDAV mirror.
+Older releases keep their original schema and section references.
+
 Use **lowercase ICAO prefixes**, not ISO codes. From `pipeline/` with the
 project virtual environment active, preview all providers with **synthetic**
 charts and coordinates (not for navigation):

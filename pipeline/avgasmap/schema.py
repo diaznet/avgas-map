@@ -10,11 +10,14 @@ run anywhere and give auditable, specific rejection reasons.
 
 from __future__ import annotations
 
+from datetime import date
+import re
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 # Current schema version stamped on every dataset. Bump on any additive change
 # to the published feature shape (see CONTEXT.md "Schema version").
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Closed vocabularies.
 # Closed AVGAS-grade vocabulary. "AVGAS" is the generic value meaning "AVGAS
@@ -43,6 +46,36 @@ class SchemaError(ValueError):
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise SchemaError(message)
+
+
+def _validate_document(document: Any, icao: str, where: str) -> None:
+    _require(isinstance(document, dict), f"{where} must be an object")
+    url = document.get("url")
+    _require(isinstance(url, str) and not re.search(r'[\s"<>\\?#]', url), f"{where}: invalid PDF URL")
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        raise SchemaError(f"{where}: invalid chart URL") from exc
+    path = unquote(parsed.path)
+    patterns = {
+        "www.autorouter.aero": rf"/webdav/[^/]+/{icao}\b[^/]*/(?:Airport|VFR)/AD\s*2\s+{icao}(?:\s+VAC)?\.pdf",
+        "www.sia.aviation-civile.gouv.fr": rf"/media/dvd/eAIP_\d{{2}}_[A-Z]{{3}}_\d{{4}}/Atlas-VAC/PDF_AIPparSSection/VAC/AD/AD-2\.{icao}\.pdf",
+        "eaip.austrocontrol.at": rf"/lo/\d{{6}}/PART_3/AD_2/(?:PRI|SRY)/AD_2_{icao}/LO_AD_2_{icao}_en\.pdf",
+    }
+    pattern = patterns.get(parsed.netloc)
+    _require(parsed.scheme == "https" and pattern is not None
+             and re.fullmatch(pattern, path, re.I) is not None
+             and not set(path.split("/")) & {".", ".."},
+             f"{where}: expected a trusted PDF for {icao}")
+    pages = document.get("pages")
+    _require(isinstance(pages, dict) and pages.keys() <= {"fuel", "hours", "facilities", "restrictions"}
+             and all(type(number) is int and number > 0 for number in pages.values()),
+             f"{where}: invalid PDF page references")
+    if "updated" in document:
+        try:
+            date.fromisoformat(document["updated"])
+        except (TypeError, ValueError) as exc:
+            raise SchemaError(f"{where}: invalid source date") from exc
 
 
 def validate_conditions(conditions: Any, *, where: str = "conditions") -> None:
@@ -120,6 +153,8 @@ def validate_fuel_record(record: Any, *, where: str = "record") -> None:
 
     amdt = record.get("amdt", None)
     _require(amdt is None or isinstance(amdt, str), f"{where}.amdt must be a string or null")
+    if record.get("source_document") is not None:
+        _validate_document(record["source_document"], icao, f"{where}.source_document")
 
 
 def validate_feature(feature: Any, *, where: str = "feature") -> None:

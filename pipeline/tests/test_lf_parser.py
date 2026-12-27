@@ -193,7 +193,7 @@ def test_parse_dumps_markdown_when_dir_given(tmp_path, monkeypatch):
     import avgasmap.providers.lf as lf_pkg
 
     md = CASES["LFAV"]["markdown"]
-    monkeypatch.setattr(lf_pkg, "_pdf_to_markdown", lambda path: md)
+    monkeypatch.setattr(lf_pkg, "_pdf_to_markdown", lambda path: (md, None, ""))
     md_dir = tmp_path / "md" / "lf"
     md_dir.mkdir(parents=True)
 
@@ -211,7 +211,7 @@ def test_parse_dumps_markdown_when_dir_given(tmp_path, monkeypatch):
 def test_parse_writes_no_markdown_without_dir(tmp_path, monkeypatch):
     import avgasmap.providers.lf as lf_pkg
 
-    monkeypatch.setattr(lf_pkg, "_pdf_to_markdown", lambda path: CASES["LFAV"]["markdown"])
+    monkeypatch.setattr(lf_pkg, "_pdf_to_markdown", lambda path: (CASES["LFAV"]["markdown"], None, ""))
     parser = LfParser()
     parser.parse("LFAV", "ignored.pdf")  # default md_dump_dir="" -> no file
 

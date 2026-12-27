@@ -87,6 +87,15 @@ normalized facts and source references instead. Country-agnostic name; for
 France it is the raw AVT block. (Earlier drafts called this `avt_raw`, a
 France-specific name that must not leak into the shared contract.)
 
+### Source document
+The PDF used to extract a fuel record. Schema v3 adds `source_document`
+with an HTTPS `url`, a `pages` map of one-based PDF positions for fuel,
+hours, facilities or restrictions, and an optional `updated` date for the
+fuel page. Positions count physical pages, not printed AIP section numbers.
+An absent page means the position is uncertain. An absent document means
+the exact path was not retained, as for older cycles or flat local copies.
+Autorouter links require the reader's account and may serve a newer edition.
+
 ### Extraction QA pass
 An optional, advisory LLM step that reviews already-parsed fuel records against
 their verbatim source text and reports *suggestions* about likely extraction

@@ -206,6 +206,47 @@
 
   var _popupSeq = 0;
 
+  function documentLinks(props) {
+    var doc = props.source_document;
+    if (!doc || typeof doc.url !== "string") return "";
+    var url;
+    try {
+      url = new URL(doc.url);
+    } catch (err) {
+      return "";
+    }
+    var mirror = url.origin === "https://www.autorouter.aero" && url.pathname.startsWith("/webdav/");
+    var sia = url.origin === "https://www.sia.aviation-civile.gouv.fr" && url.pathname.startsWith("/media/dvd/");
+    var austro = url.origin === "https://eaip.austrocontrol.at" && url.pathname.startsWith("/lo/");
+    if (!(mirror || sia || austro) || url.username || url.password || url.search || url.hash ||
+        !/\.pdf$/i.test(url.pathname)) return "";
+
+    var pages = doc.pages || {};
+    var groups = new Map();
+    var labels = { fuel: "Fuel", hours: "Hours", facilities: "Facilities", restrictions: "Restrictions" };
+    Object.keys(labels).forEach(function (key) {
+      var page = pages[key];
+      if (!Number.isSafeInteger(page) || page < 1) return;
+      if (!groups.has(page)) groups.set(page, []);
+      groups.get(page).push(labels[key]);
+    });
+    if (!groups.has(pages.fuel)) groups.set(0, ["Open PDF"]);
+    var links = [];
+    groups.forEach(function (titles, page) {
+      var href = url.href + (page ? "#page=" + page : "");
+      var title = titles.join(" & ") + (page ? " · p. " + page : "");
+      links.push('<a target="_blank" rel="noopener noreferrer" href="' +
+        escapeHtml(href) + '">' + escapeHtml(title) + "</a>");
+    });
+    var heading = (sia ? "SIA France · VAC" : escapeHtml(props.source) + " · AD 2") +
+      " " + escapeHtml(props.icao);
+    if (doc.updated) heading += " · Updated " + escapeHtml(doc.updated);
+    return '<div class="chart-source"><div>' + heading + '</div><div class="chart-links">' +
+      links.join("") + "</div>" +
+      (mirror ? "<small>Autorouter login required. The current PDF may differ from this cycle.</small>" : "") +
+      "</div>";
+  }
+
   function popupHtml(props) {
     var grades = props.avgas_grades || [];
     // AVGAS grades render RED per the international fuel-colour convention.
@@ -225,9 +266,9 @@
     var contacts = contactLinks(props.conditions);
     var amdt = props.amdt ? '<div class="amdt">Source AMDT ' + escapeHtml(props.amdt) + "</div>" : "";
 
-    // Source text with a small FR/EN toggle.
+    var links = documentLinks(props);
     var raw = "";
-    if (!props.source_text && props.source) {
+    if (!links && !props.source_text && props.source) {
       raw = '<div class="amdt">Check ' + escapeHtml(props.source) + ' AIP · ' +
         escapeHtml(props.icao) + ' AD 2.3–2.4 for hours and restrictions by fuel and service.</div>';
     } else if (props.source_text) {
@@ -261,6 +302,7 @@
       (flags ? '<div class="flags">' + flags + "</div>" : "") +
       contacts +
       amdt +
+      links +
       raw +
       "</div>"
     );

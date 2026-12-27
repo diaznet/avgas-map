@@ -42,6 +42,7 @@ def _feature(record: dict, coord: Coordinate, code: str, public: bool) -> dict:
         "source_text": record["source_text"] if not public or source.publish_text else "",
         "amdt": record.get("amdt"),
         "source": source.publisher,
+        "source_document": record.get("source_document"),
     }
     return {
         "type": "Feature",

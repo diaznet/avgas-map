@@ -116,8 +116,11 @@ def test_local_copy_uses_only_selected_country_and_exact_pdf(tmp_path, monkeypat
     monkeypatch.setattr(parser, "parse", parse)
     collect = pipeline._collect_records_live
     assert collect("le", str(tmp_path), reparse_only=True) == ({}, [], [])
-    recs, missing, errors = collect("le", str(tmp_path), reparse_only=True, local_copy=True)
+    recs, missing, errors = collect("le", str(tmp_path), reparse_only=True, local_copy=True,
+                                    cycle_start=date(2026, 11, 26))
     assert list(recs) == ["LEXX"] and missing == ["LEYY"] and not errors
+    assert recs["LEXX"]["source_document"]["url"].endswith(
+        "/Spain/LEXX%20-%20Example/Airport/AD%202%20LEXX.pdf")
     (tmp_path / "pdf" / "le").mkdir(parents=True)
     assert collect("le", str(tmp_path), reparse_only=True, local_copy=True) == ({}, [], [])
 
@@ -244,6 +247,9 @@ def test_publish_path_with_mock_github(tmp_path, monkeypatch):
     assert (web_data / "dataset-2605.geojson").is_file()
     # The site manifest lives in web/data/ with RELATIVE urls.
     site_manifest = json.loads((web_data / "index.json").read_text(encoding="utf-8"))
+    assert {entry["cycle"]: entry["schema_version"] for entry in site_manifest["cycles"]} == {
+        "2612": schema.SCHEMA_VERSION, "2605": 1,
+    }
     for c in site_manifest["cycles"]:
         assert "://" not in c["url"] and c["url"] == f"dataset-{c['cycle']}.geojson"
 
@@ -340,7 +346,7 @@ def test_reparse_only_skips_retrieval(tmp_path, monkeypatch):
     def _boom(*a, **k):
         raise AssertionError("retrieval must be skipped in reparse-only mode")
     monkeypatch.setattr(retrieval, "retrieve", _boom)
-    monkeypatch.setattr(lf_pkg, "_pdf_to_markdown", lambda path: CASES["LFAV"]["markdown"])
+    monkeypatch.setattr(lf_pkg, "_pdf_to_markdown", lambda path: (CASES["LFAV"]["markdown"], None, ""))
 
     recs, no_pdf, errs = pipeline._collect_records_live(
         "lf", str(tmp_path), reparse_only=True

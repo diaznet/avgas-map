@@ -19,6 +19,17 @@ def test_german_service_rows_and_fuel_page_amendment():
     assert not ed.parser.parse_text("EDYY", text)["avgas_grades"]
 
 
+def test_document_pages_use_actual_rows_and_skip_ambiguous_hits():
+    from avgasmap.providers.ad2 import source_pages
+
+    pages = ["AD 2.4 Heading only\n8\nFuelling\n", "2\nFuel types\n100 LL\nOil types\nNIL",
+             "3\nFuelling facilities and capacity\nPump", "AD 2.20\nAerodrome strictly PPR"]
+    assert source_pages(pages, "Aerodrome access: PPR") == {
+        "fuel": 2, "hours": 1, "facilities": 3, "restrictions": 4,
+    }
+    assert "fuel" not in source_pages(pages + ["Fuel types: JET A1"], "")
+
+
 def test_german_fuel_remarks_qualify_general_hours_without_importing_oxygen_or_oils():
     text = CHARTS["ed"]["EDXX"].replace("0800-1600, other times PPR", "H24")
     text = text.replace("W80", "W80;\nCarnets accepted: Example Card")
@@ -108,6 +119,7 @@ def test_copied_civil_ad2_pdf_end_to_end(tmp_path, provider, icao, other):
     record = provider.parse(icao, paths[icao])
     schema.validate_fuel_record(record)
     assert record["avgas_grades"] == ["100LL"] and record["amdt"]
+    assert record["source_pages"]["fuel"] == (2 if icao == "EDXX" else 1)
 
 
 def test_shared_directory_preserves_luxembourg_identity_and_omitted_fuel(tmp_path):

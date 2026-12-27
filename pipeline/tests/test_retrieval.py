@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import date
 from functools import partial
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from avgasmap import retrieval
 from avgasmap.providers.lf import LfParser
 from avgasmap.retrieval import MissingCredentialsError
+from tests.helpers import valid_record
 
 retrieve_france = partial(retrieval.retrieve, LfParser())
 
@@ -83,6 +85,45 @@ def test_retrieve_downloads_to_icao_named_files(tmp_path):
     assert by_icao["LFOH"].outcome == "downloaded"
     assert os.path.isfile(tmp_path / "LFAV.pdf")
     assert (tmp_path / "LFAV.pdf").read_bytes() == b"%PDF-AV"
+    assert by_icao["LFAV"].remote_path == "France/LFAV - Valenciennes Denain/VFR/AD 2 LFAV VAC.pdf"
+
+
+def test_document_reference_uses_original_name_and_not_local_path():
+    remote = "Germany/EDXX - A & B #1/Airport/AD 2 EDXX.pdf"
+    records = {"EDXX": valid_record(icao="EDXX", source_pages={"fuel": 3, "hours": 1})}
+    day = date(2026, 12, 24)
+    retrieval.attach_documents("ed", records, {"EDXX": remote}, day, day, live=True)
+    assert records["EDXX"]["source_document"] == {
+        "url": "https://www.autorouter.aero/webdav/Germany/EDXX%20-%20A%20%26%20B%20%231/Airport/AD%202%20EDXX.pdf",
+        "pages": {"fuel": 3, "hours": 1},
+    }
+
+
+def test_austrian_links_use_only_published_matching_icaos(monkeypatch):
+    import requests
+
+    response = requests.Response()
+    response.status_code = 200
+    response._content = b'''
+        <a href="PART_3/AD_2/SRY/AD_2_LOXX/LO_AD_2_LOXX_en.pdf">LOXX</a>
+        <a href="PART_3/AD_2/PRI/AD_2_LOYY/LO_AD_2_LOXX_en.pdf">wrong</a>'''
+    monkeypatch.setattr(requests, "get", lambda *a, **kw: response)
+    records = {i: valid_record(icao=i) for i in ("LOXX", "LOYY")}
+    paths = {i: f"Austria/{i} - Test/Airport/AD 2 {i}.pdf" for i in records}
+    day = date(2026, 12, 24)
+    retrieval.attach_documents("lo", records, paths, day, day, live=True)
+    assert records["LOXX"]["source_document"]["url"] == (
+        "https://eaip.austrocontrol.at/lo/261224/PART_3/AD_2/SRY/AD_2_LOXX/LO_AD_2_LOXX_en.pdf")
+    assert records["LOYY"]["source_document"]["url"] == retrieval.chart_url(paths["LOYY"])
+
+
+def test_sia_edition_is_cycle_start_not_run_date():
+    record = valid_record(source_pages={"fuel": 8}, source_updated="2026-10-01")
+    retrieval.attach_documents("lf", {"LFAV": record}, {}, date(2026, 11, 26),
+                               date(2026, 12, 23), live=True)
+    doc = record["source_document"]
+    assert "/eAIP_26_NOV_2026/" in doc["url"] and doc["url"].endswith("/AD-2.LFAV.pdf")
+    assert doc["updated"] == "2026-10-01" and doc["pages"] == {"fuel": 8}
 
 
 def test_no_pdf_is_recorded_not_fatal(tmp_path):

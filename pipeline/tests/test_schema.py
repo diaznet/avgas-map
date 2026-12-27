@@ -19,6 +19,19 @@ def test_valid_feature_passes():
     schema.validate_feature(valid_feature())
 
 
+@pytest.mark.parametrize("url,pages", [
+    ("https://example.org/chart.pdf", {"fuel": 1}),
+    ("https://www.autorouter.aero/webdav/Germany/EDYY/Airport/AD%202%20EDXX.pdf", {}),
+    ("https://www.autorouter.aero/webdav/Germany/EDXX/Airport/AD%202%20EDXX.pdf?private=1", {}),
+    ("https://www.autorouter.aero/webdav/Germany/EDXX/Airport/AD%202%20EDXX.pdf", {"fuel": 0}),
+    ("https://www.autorouter.aero/webdav/Germany/EDXX/Airport/AD%202%20EDXX.pdf", {"hours": True}),
+])
+def test_document_rejects_untrusted_mismatched_or_invalid_links(url, pages):
+    with pytest.raises(SchemaError, match="source_document"):
+        schema.validate_feature(valid_feature(icao="EDXX", country="ED",
+                                              source_document={"url": url, "pages": pages}))
+
+
 def test_valid_dataset_passes():
     schema.validate_dataset(valid_dataset())
 

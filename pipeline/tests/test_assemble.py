@@ -53,6 +53,19 @@ def test_metadata_has_schema_version_and_attribution():
     assert meta["countries"] == ["LF"]
 
 
+def test_public_ad2_links_survive_text_removal():
+    record = _rec("EDXX")
+    record["source_document"] = {
+        "url": "https://www.autorouter.aero/webdav/Germany/EDXX/Airport/AD%202%20EDXX.pdf",
+        "pages": {"hours": 1, "fuel": 2},
+    }
+    out = assemble({"ed": {"EDXX": record}}, {"ed": _idx("EDXX")}, public=True,
+                   airac_cycle="2612", effective_date="2026-11-26")
+    props = out.dataset["features"][0]["properties"]
+    assert not props["source_text"] and record["source_text"]
+    assert props["source_document"] == record["source_document"]
+
+
 def test_name_falls_back_to_openaip():
     records = {"lf": {"LFAV": _rec("LFAV", name=None)}}
     res = assemble(records, {"lf": _idx("LFAV")}, airac_cycle="2609", effective_date="2026-09-03")

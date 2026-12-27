@@ -140,6 +140,10 @@ body {
   font-size: 0.72rem;
 }
 .avgas-popup .amdt { color: #667; font-size: 0.75rem; }
+.avgas-popup .chart-source { margin-top: 0.5rem; font-size: 0.8rem; color: #37475a; }
+.avgas-popup .chart-links { display: flex; flex-wrap: wrap; gap: 0.25rem 0.7rem; margin: 0.25rem 0; }
+.avgas-popup .chart-links a { color: #095988; font-weight: 600; text-decoration: underline; }
+.avgas-popup .chart-source small { font-size: 0.75rem; }
 .avgas-popup details { margin-top: 0.3rem; }
 .avgas-popup details summary { cursor: pointer; font-size: 0.8rem; color: #0f2b46; }
 .avgas-popup .raw { white-space: pre-wrap; font-size: 0.75rem; color: #333; margin-top: 0.25rem; }

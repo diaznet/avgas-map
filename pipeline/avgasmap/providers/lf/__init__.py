@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from datetime import datetime
 
 from avgasmap.interface import ChartSource, FuelRecord
 from avgasmap.providers import conditions as cond_mod
@@ -76,14 +77,22 @@ def clean_source_text(text: str) -> str:
     return "\n".join(out_lines)
 
 
-def _pdf_to_markdown(pdf_path: str) -> str:
-    """Convert a VAC PDF to markdown. Isolated for easy monkeypatching in tests."""
+def _pdf_to_markdown(pdf_path: str) -> tuple[str, int | None, str]:
+    """Keep the AVT page for attribution without changing Markdown order."""
     import pymupdf
     import pymupdf4llm
 
     doc = pymupdf.open(pdf_path)
     try:
-        return pymupdf4llm.to_markdown(doc)
+        markdown = pymupdf4llm.to_markdown(doc)
+        hits = []
+        for page in doc:
+            text = page.get_text()
+            if re.search(r"(?m)^\s*(?:10\s*[-–]\s*)?AVT\b", text, re.I):
+                hits.append((page.number + 1, text))
+        if len(hits) == 1:
+            return markdown, *hits[0]
+        return markdown, None, ""
     finally:
         doc.close()
 
@@ -153,7 +162,7 @@ class LfParser:
         `<md_dump_dir>/<ICAO>.md` for debugging (--keep-intermediates). Dumping
         never affects parsing and never raises."""
         try:
-            markdown = _pdf_to_markdown(chart_path)
+            markdown, page, page_text = _pdf_to_markdown(chart_path)
         except Exception as exc:  # noqa: BLE001 - never fail a run on one chart
             # Don't swallow silently: a systematic conversion failure would
             # otherwise turn every chart into 'unknown' with no trace (and trip
@@ -162,10 +171,20 @@ class LfParser:
             log.warning("%s: PDF->markdown failed: %s: %s",
                         icao, type(exc).__name__, exc)
             log.debug("%s: conversion traceback", icao, exc_info=True)
-            markdown = ""
+            markdown, page, page_text = "", None, ""
         if md_dump_dir:
             self._dump_markdown(md_dump_dir, icao, markdown)
-        return self.parse_markdown(icao, markdown)
+        record = self.parse_markdown(icao, markdown)
+        if page:
+            record["source_pages"] = {"fuel": page}
+            record["amdt"] = avt_mod.extract_amdt(page_text) or record["amdt"]
+            dates = re.findall(r"(?m)^[ \t]*(\d{2} [A-Z]{3} \d{4})[ \t]*$", page_text)
+            if len(dates) == 1:
+                try:
+                    record["source_updated"] = datetime.strptime(dates[0], "%d %b %Y").date().isoformat()
+                except ValueError:
+                    log.warning("%s: unreadable VAC page date %r", icao, dates[0])
+        return record
 
     @staticmethod
     def _dump_markdown(md_dump_dir: str, icao: str, markdown: str) -> None:
